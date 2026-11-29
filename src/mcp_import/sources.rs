@@ -13,6 +13,8 @@ pub enum Pick {
     ClaudeCode,
     /// Gemini CLI: `mcpServers`, where a bare `url` means the SSE transport.
     Gemini,
+    /// OpenHands: transport lists in the object at this JSON pointer.
+    OpenHands(&'static str),
 }
 
 pub struct Source {
@@ -55,6 +57,19 @@ fn user_sources(home: &Path, config: &Path) -> Vec<Source> {
     let storage = vscode.join("globalStorage");
     vec![
         json("Claude Code", home.join(".claude.json"), Pick::ClaudeCode),
+        json("Claude Code (managed)", managed_mcp(), MCP_SERVERS),
+        source(
+            "OpenHands",
+            home.join(".openhands/config.toml"),
+            Format::Toml,
+            Pick::OpenHands("/mcp"),
+        ),
+        json(
+            "OpenHands",
+            home.join(".openhands/settings.json"),
+            Pick::OpenHands("/mcp_config"),
+        ),
+        json("OpenHands", home.join(".openhands/mcp.json"), MCP_SERVERS),
         json(
             "Claude Desktop",
             config.join("Claude").join("claude_desktop_config.json"),
@@ -128,6 +143,18 @@ fn user_sources(home: &Path, config: &Path) -> Vec<Source> {
     ]
 }
 
+/// Claude Code's servers set by an administrator for everyone on the machine.
+fn managed_mcp() -> PathBuf {
+    let folder = if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode"
+    } else if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode"
+    } else {
+        "/etc/claude-code"
+    };
+    Path::new(folder).join("managed-mcp.json")
+}
+
 /// Zed keeps settings in the config folder on Windows and in `~/.config/zed` elsewhere.
 fn zed_settings(home: &Path, config: &Path) -> PathBuf {
     if cfg!(windows) {
@@ -198,9 +225,16 @@ mod tests {
             "Hermes",
             "Oh My Pi",
             "Zed",
+            "Claude Code (managed)",
+            "OpenHands",
         ] {
             assert!(has(app), "{app}");
         }
+        let managed = sources
+            .iter()
+            .find(|s| s.app == "Claude Code (managed)")
+            .unwrap();
+        assert!(managed.path.ends_with("managed-mcp.json"));
         assert!(
             has("Claude Code · app"),
             "project files are labelled with the project"

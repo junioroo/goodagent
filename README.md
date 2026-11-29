@@ -352,9 +352,10 @@ A small standalone desktop agent written in Rust (egui).
   remote server over Streamable HTTP or the older HTTP + SSE transport (URL and headers).
   `${NAME}` and `${NAME:-default}` in a command, argument, value, URL or header are filled from
   the environment when the server starts. `Import from other apps` finds the servers set up in
-  Claude Code (user, per-project and `.mcp.json`), Claude Desktop, Cursor, VS Code, Cline, Roo
-  Code, Windsurf, Gemini CLI, Oh My Pi, Pi, opencode, Zed, Kiro, Amazon Q, LM Studio, Codex
-  (TOML), Hermes and Continue (YAML), plus the project folders of your tabs. It lists them by app
+  Claude Code (user, per-project, `.mcp.json`, installed plugins and the admin's
+  `managed-mcp.json`), Claude Desktop, Cursor, VS Code, Cline, Roo Code, Windsurf, Gemini CLI,
+  Oh My Pi, Pi, opencode, Zed, Kiro, Amazon Q, LM Studio, Codex (TOML), Hermes and Continue
+  (YAML), OpenHands (`~/.openhands`), plus the project folders of your tabs. It lists them by app
   with checkboxes (servers you already have are marked and can't be picked; secret values are
   hidden), reads pasted JSON, YAML or TOML from any other app, and adds the picked ones; click
   Save to keep them.
@@ -416,4 +417,13 @@ default, else `main`, else `master`) and an `origin` remote exists. It bumps the
 `Cargo.toml`, updates `Cargo.lock`, runs `cargo fmt --check`, clippy and the tests (and undoes the
 version change if any fail), then asks before it commits `Release vX.Y.Z`, tags `vX.Y.Z` and pushes
 both. The tag starts `.github/workflows/release.yml`, which checks the code again, builds Windows,
-macOS (Apple Silicon and Intel) and Linux archives and publishes them as a GitHub Release.
+macOS (Apple Silicon and Intel) and Linux archives and publishes them as a GitHub Release, with a
+`SHA256SUMS` file.
+
+## Updates
+
+Release builds check GitHub for a newer release once each time they start (debug builds never
+do). If there is one, a bar at the top offers **Update**: it downloads the archive for your system,
+checks it against the release's `SHA256SUMS` (with `certutil`, `shasum` or `sha256sum`), unpacks it
+with the system `tar` and replaces the app. The old file is kept as `goodagent.old` until the next
+start. **Restart now** closes GoodAgent and opens the new version.

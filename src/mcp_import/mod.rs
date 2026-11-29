@@ -3,6 +3,8 @@
 
 mod entry;
 mod formats;
+mod openhands;
+mod plugins;
 mod sources;
 
 use std::path::{Path, PathBuf};
@@ -56,6 +58,7 @@ pub fn scan(projects: &[PathBuf]) -> (Vec<Found>, Vec<Problem>) {
             }),
         }
     }
+    plugin_servers(&home, &mut found, &mut problems);
     (found, problems)
 }
 
@@ -74,6 +77,29 @@ fn pick(value: &Value, pick: Pick) -> Vec<McpServerConfig> {
             .collect(),
         Pick::ClaudeCode => claude_code(value),
         Pick::Gemini => entry::servers(&gemini_types(&value["mcpServers"])),
+        Pick::OpenHands(pointer) => value
+            .pointer(pointer)
+            .map(openhands::servers)
+            .unwrap_or_default(),
+    }
+}
+
+/// Servers that come with installed Claude Code plugins, labelled with the plugin.
+fn plugin_servers(home: &Path, found: &mut Vec<Found>, problems: &mut Vec<Problem>) {
+    for plugin in plugins::installed(&home.join(".claude").join("plugins")) {
+        let app = format!("Claude Code · plugin {}", plugin.name);
+        match plugins::servers(&plugin.folder) {
+            Ok(servers) => found.extend(servers.into_iter().map(|server| Found {
+                app: app.clone(),
+                file: plugin.folder.clone(),
+                server,
+            })),
+            Err(err) => problems.push(Problem {
+                app,
+                file: plugin.folder,
+                error: format!("{err:#}"),
+            }),
+        }
     }
 }
 

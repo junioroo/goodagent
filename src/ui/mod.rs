@@ -54,6 +54,7 @@ mod tab_bar;
 mod todo_list;
 mod tools_tab;
 mod transcript;
+mod update_bar;
 mod widgets;
 
 use std::path::PathBuf;
@@ -99,6 +100,7 @@ pub struct App {
     close_guard: CloseGuard,
     dictation: dictation::Dictation,
     frame_stats: frame_stats::FrameStats,
+    update_bar: update_bar::UpdateBar,
 }
 
 impl App {
@@ -126,6 +128,7 @@ impl App {
             close_guard: CloseGuard::default(),
             dictation: dictation::Dictation::default(),
             frame_stats: frame_stats::FrameStats::default(),
+            update_bar: update_bar::UpdateBar::start(),
         }
     }
 
@@ -282,6 +285,7 @@ impl eframe::App for App {
         }
         // The sidebar goes first so it spans the full window height, beside the top bar.
         self.show_sidebar(ctx);
+        self.update_bar.show(ctx);
         if self.page != Page::Settings {
             self.show_top_bar(ctx);
         }
@@ -321,6 +325,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::code::jobs::stop_all();
         self.dictation.shut_down();
+        self.update_bar.on_exit();
     }
 }
 

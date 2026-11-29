@@ -36,6 +36,7 @@ mod tools;
 mod touched;
 mod ui;
 mod unfinished;
+mod update;
 mod usage;
 mod web;
 

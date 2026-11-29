@@ -526,6 +526,7 @@ impl ChatView {
 
     /// Sends `text` as a new turn under `parent`: the next message, an edit or a retry.
     fn send(&mut self, parent: usize, text: String, ctx: &egui::Context, settings: &Settings) {
+        self.drop_finished_todos();
         let history = self.history(parent);
         let model_text = self.with_notes(&text);
         self.session(settings, ctx).send(history, model_text);
@@ -534,6 +535,17 @@ impl ChatView {
         self.editing = None;
         self.sent.push(text);
         self.last_send = Some((settings.clone(), ctx.clone()));
+    }
+
+    /// A list finished in an earlier message is dropped, so the next reply starts without it.
+    fn drop_finished_todos(&mut self) {
+        if self.todos.is_empty() || crate::code::todo::next_open(&self.todos).is_some() {
+            return;
+        }
+        self.todos.clear();
+        if let Some(session) = &self.session {
+            session.set_todos(Vec::new());
+        }
     }
 
     /// The session with this view's switches applied; a new one also gets the chat's goal.
@@ -880,6 +892,23 @@ mod tests {
         let plan_tool = crate::code::plan::PROPOSE_PLAN;
         settings.tools.set(ToolMode::Code, plan_tool, false);
         assert!(!plan_first(true, &settings));
+    }
+
+    /// A list finished in an earlier message showed again while the next reply ran.
+    #[test]
+    fn a_finished_todo_list_is_dropped_when_the_next_message_starts() {
+        use crate::code::todo::{self, Status};
+        let mut view = ChatView {
+            todos: todo::from_steps(&["a".into(), "b".into()]),
+            ..Default::default()
+        };
+        view.drop_finished_todos();
+        assert_eq!(view.todos.len(), 2, "an open list stays");
+        view.todos
+            .iter_mut()
+            .for_each(|t| t.status = Status::Completed);
+        view.drop_finished_todos();
+        assert!(view.todos.is_empty());
     }
 
     fn answered(tree: &mut ChatTree, parent: usize, text: &str, reply: Entry) -> usize {

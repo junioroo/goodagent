@@ -254,7 +254,6 @@ impl Workspace {
         self.write_todos(todos, ask);
     }
 
-    /// Replaces the list; completing an item allows another nudge to the next one.
     /// Sets one todo item's status and shows the list; false when no item has that name.
     pub fn mark_todo(
         &mut self,
@@ -271,6 +270,7 @@ impl Workspace {
         }
     }
 
+    /// Replaces the list; completing an item allows another nudge to the next one.
     fn write_todos(&mut self, todos: Vec<Todo>, mut ask: impl FnMut(Request) -> Answer) {
         if todo::completed(&todos) > todo::completed(&self.flags.todos()) {
             self.nudged = false;
