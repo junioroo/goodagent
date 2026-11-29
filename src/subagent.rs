@@ -1,0 +1,201 @@
+//! The `task` tool: a sub-agent with the caller's tools works in a fresh context and only
+//! its final report goes back, so exploration doesn't fill the caller's context.
+
+use anyhow::Result;
+use serde_json::{json, Value};
+
+use crate::code;
+use crate::history;
+use crate::llm::{self, Message, ToolCall};
+use crate::questions::ASK_USER;
+
+pub const TASK: &str = "task";
+/// Put before a sub-agent's tool names in the transcript.
+pub const CALL_PREFIX: &str = "task/";
+/// Messages a sub-agent's compaction keeps: its system prompt and task.
+pub const FIXED: usize = 2;
+
+const NOTE: &str = "\n\nYou are a sub-agent: another assistant gave you the task below and \
+cannot see your work, only your final reply. Do the task with the tools, then reply with a \
+concise report of what you found or changed (files, paths, line numbers, results). Don't ask \
+questions; make reasonable assumptions and state them.";
+const STOPPED: &str = "The sub-agent stopped before finishing.";
+
+/// What a sub-agent needs from the conversation that started it.
+pub trait Worker {
+    fn ask(&mut self, messages: &[Message], specs: &[Value]) -> Result<Message>;
+    fn run_tool(&mut self, call: &ToolCall) -> Message;
+    /// False once stopped or at the tool turn limit.
+    fn keep_going(&self, turns: usize) -> bool;
+    /// Shrinks `messages` when they near the context size; what a summary replaced goes to
+    /// `archive`.
+    fn fit(&mut self, messages: &mut Vec<Message>, archive: &mut Vec<Message>) -> Result<()>;
+    /// Shows a problem that doesn't stop the sub-agent.
+    fn warn(&mut self, text: String);
+}
+
+pub fn spec() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": TASK,
+            "description": "Hand a self-contained task to a sub-agent. It works in its own fresh context with your tools (changes still need the user's approval) and returns only its final report. Use it for broad searches or exploration that would fill your context, or for an independent piece of work. It can't see this conversation, so give it everything it needs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": "The task, with all the context the sub-agent needs" }
+                },
+                "required": ["prompt"]
+            }
+        }
+    })
+}
+
+/// The caller's tools without `task` itself, the plan tools and `ask_user`.
+pub fn tools_for(specs: &[Value]) -> Vec<Value> {
+    specs
+        .iter()
+        .filter(|spec| {
+            let name = spec["function"]["name"].as_str().unwrap_or_default();
+            ![TASK, ASK_USER].contains(&name) && !code::is_plan_tool(name)
+        })
+        .cloned()
+        .collect()
+}
+
+/// History tools read the sub-agent's own archive; other calls go to the worker.
+fn run_call(worker: &mut impl Worker, call: &ToolCall, archive: &[Message]) -> Message {
+    let name = &call.function.name;
+    if !history::handles(name) {
+        return worker.run_tool(call);
+    }
+    let output = history::call(archive, name, &call.function.arguments)
+        .unwrap_or_else(|err| format!("Error: {err:#}"));
+    Message::tool(&call.id, output)
+}
+
+/// Runs the task to the end and returns the sub-agent's final reply.
+pub fn run(
+    worker: &mut impl Worker,
+    system: &str,
+    prompt: &str,
+    specs: &[Value],
+) -> Result<String> {
+    let mut messages = vec![
+        Message::system(&format!("{system}{NOTE}")),
+        Message::user(prompt),
+    ];
+    let mut turns = 0;
+    let mut fit_failed = false;
+    let mut archive = Vec::new();
+    while worker.keep_going(turns) {
+        turns += 1;
+        if !fit_failed {
+            if let Err(err) = worker.fit(&mut messages, &mut archive) {
+                fit_failed = true;
+                worker.warn(format!("Sub-agent autocompact failed: {err:#}"));
+            }
+        }
+        let mut reply = worker.ask(&messages, specs)?;
+        llm::ensure_call_ids(&mut reply.tool_calls, messages.len());
+        let calls = reply.tool_calls.clone();
+        messages.push(reply);
+        if calls.is_empty() {
+            return Ok(last_reply(&messages));
+        }
+        for call in &calls {
+            messages.push(run_call(worker, call, &archive));
+        }
+    }
+    Ok(format!(
+        "{STOPPED} Its last reply:\n{}",
+        last_reply(&messages)
+    ))
+}
+
+fn last_reply(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+        .map_or_else(|| "(none)".into(), |m| m.content.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::FunctionCall;
+
+    struct Fake {
+        replies: Vec<Message>,
+        ran: Vec<String>,
+        max_turns: usize,
+    }
+
+    impl Worker for Fake {
+        fn ask(&mut self, messages: &[Message], _specs: &[Value]) -> Result<Message> {
+            assert!(messages[0].content.ends_with(NOTE));
+            Ok(self.replies.remove(0))
+        }
+
+        fn run_tool(&mut self, call: &ToolCall) -> Message {
+            self.ran.push(call.function.name.clone());
+            Message::tool(&call.id, "ok".into())
+        }
+
+        fn keep_going(&self, turns: usize) -> bool {
+            turns < self.max_turns
+        }
+
+        fn fit(&mut self, _: &mut Vec<Message>, _: &mut Vec<Message>) -> Result<()> {
+            Ok(())
+        }
+
+        fn warn(&mut self, _text: String) {}
+    }
+
+    fn calling(name: &str) -> Message {
+        let mut message = Message::assistant("looking");
+        message.tool_calls = vec![ToolCall {
+            id: String::new(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: name.into(),
+                arguments: "{}".into(),
+            },
+        }];
+        message
+    }
+
+    #[test]
+    fn runs_tools_until_the_final_reply() {
+        let mut fake = Fake {
+            replies: vec![calling("glob"), Message::assistant("found it in a.rs")],
+            ran: Vec::new(),
+            max_turns: 10,
+        };
+        let report = run(&mut fake, "system", "find it", &[]).unwrap();
+        assert_eq!(report, "found it in a.rs");
+        assert_eq!(fake.ran, vec!["glob"]);
+    }
+
+    #[test]
+    fn a_stopped_sub_agent_says_so() {
+        let mut fake = Fake {
+            replies: vec![calling("glob")],
+            ran: Vec::new(),
+            max_turns: 1,
+        };
+        let report = run(&mut fake, "system", "find it", &[]).unwrap();
+        assert!(report.starts_with(STOPPED));
+        assert!(report.ends_with("looking"));
+    }
+
+    #[test]
+    fn sub_agents_get_neither_task_nor_plan_tools() {
+        let named = |name: &str| json!({ "function": { "name": name } });
+        let specs = [named(TASK), named("propose_plan"), named("read_file")];
+        let kept = tools_for(&specs);
+        assert_eq!(kept, vec![named("read_file")]);
+    }
+}

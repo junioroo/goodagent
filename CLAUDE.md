@@ -1,0 +1,1 @@
+Do not read persisted chat history or anything else besides the code for the project.

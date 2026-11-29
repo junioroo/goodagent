@@ -1,0 +1,20 @@
+[package]
+name = "goodagent"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3", default-features = false }
+dirs = "5"
+eframe = "0.29"
+egui_commonmark = { version = "0.18", features = ["better_syntax_highlighting"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+ico = "0.3"
+resvg = { version = "0.45", default-features = false }
+winresource = "0.1"
