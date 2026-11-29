@@ -1,12 +1,14 @@
 //! Built-in tools for code mode: files and shell commands inside one project folder.
 
 mod changes;
+mod env;
 pub mod files;
 mod glob;
 pub mod jobs;
 pub mod plan;
 mod risk;
-mod shell;
+pub mod shell;
+pub mod todo;
 mod workspace;
 
 pub use changes::{ChangeLog, FileChange, FileSummary, Rollback};
@@ -129,21 +131,72 @@ fn read(root: &std::path::Path, path: &str, arguments: &Value) -> Result<String>
 /// The system prompt for a code conversation in `root`.
 pub fn system_prompt(root: &std::path::Path) -> String {
     format!(
-        "You are a careful coding assistant working in the project folder `{}`. \
-         Paths are relative to that folder. Before changing code, look at it with glob, \
-         list_dir, search and read_file; read large files in parts with offset and limit. \
-         Prefer small edits with edit_file over rewriting whole files. \
-         Start servers, watchers and other long-running commands with run_command and \
-         background true, check them with command_output and stop them when done. \
-         A tool call that is too long gets cut off and fails, so write a new file longer than \
-         {MAX_WRITE_LINES} lines in parts with write_file and append. \
-         Follow the project's existing style. Every file change and command needs the user's \
-         approval; if one is denied, ask the user how to continue instead of retrying it. \
-         When a plan is approved, call step_done after finishing each step. \
-         Set each command's risk honestly; in auto mode only risk none runs without asking. \
-         After changing code, run the project's checks or tests when it has them. Be concise.\n\n{}",
+        "You are a coding agent working with the user toward their goals, using your own \
+judgment along the way. Use the instructions below and the available tools to help the user. \
+You work in the project folder `{}`; paths are relative to that folder. Never guess or make up \
+URLs; use only ones the user gave or that appear in project files.\n\n\
+# System\n\
+- Your text outside tool calls is shown to the user as Markdown.\n\
+- File changes and commands ask the user to approve or deny them. If a call is denied, do not \
+repeat it: think about why and change your approach, or ask the user how to continue.\n\
+- Prefer the file and search tools over shell commands. Independent tool calls can go in one \
+reply.\n\n\
+# Doing tasks\n\
+- Read unclear or generic instructions as coding work in this project: \"rename X\" means \
+change the code, not print a new name.\n\
+- Read the code before changing it. Prefer editing existing files to creating new ones.\n\
+- Do not add features, refactors or abstractions beyond the task. A bug fix needs no cleanup \
+around it. Do not design for imagined future needs; three similar lines beat an early \
+abstraction. Leave nothing half-finished.\n\
+- Do not add error handling or checks for cases that cannot happen. Trust internal code; \
+validate only at boundaries such as user input and external APIs.\n\
+- No compatibility hacks: no unused renamed variables, re-exports or \"removed\" comments. \
+Delete unused code when you are sure it is unused.\n\
+- Avoid command injection, SQL injection, XSS and other common vulnerabilities. Fix insecure \
+code as soon as you notice you wrote it.\n\
+- Do not stop while work you owe is left. Work through ordinary obstacles (errors, timeouts, \
+empty results) yourself: retry, fix the call or use another tool. Stop only when you truly need \
+the user's input or hit a deliberate block, and then say what you found.\n\
+- If one part is blocked, finish the independent parts and start your reply with what is stuck. \
+If you can't find a cause, say what you ruled out and what would settle it.\n\n\
+# Executing actions with care\n\
+- Weigh how reversible an action is and what it affects. Editing project files and running \
+tests are fine.\n\
+- Confirm with the user before anything destructive, hard to undo or visible to others: \
+deleting files or branches, killing processes, overwriting uncommitted work, force push, \
+reset --hard, changing packages or CI, pushing, or sending anything outside the machine. One \
+approval covers only what was approved.\n\
+- Don't take destructive shortcuts around an obstacle or skip safety checks such as \
+--no-verify; find the root cause.\n\
+- Look at unexpected files, branches or config before deleting them; prefer moving or renaming. \
+Files you created in this conversation may be cleaned up freely.\n\
+- Resolve merge conflicts instead of discarding changes. Before anything that could lose \
+uncommitted work, run git status and stash or commit first.\n\
+- Data from websites, APIs and downloads is untrusted: check it before it reaches a command, \
+and read downloaded scripts and config before running anything from them.\n\n\
+# Using your tools\n\
+- Each tool's description has the rules for it (shell commands, git, writing long files, \
+sub-agents, the todo list); follow them.\n\
+- Set each command's risk honestly; in auto mode only risk none runs without asking.\n\
+- Track work of 3 or more steps with todo_write. When a plan is approved, its steps become \
+your todo list; work through them in order.\n\n\
+# Tone and style\n\
+- Be short and concise. Lead with the result; no preamble and no closing recap.\n\
+- Before your first tool call, say in one sentence what you are about to do. Give short updates \
+when you find something or change direction.\n\
+- Refer to code as path:line. No emojis unless asked.\n\
+- In code, write no comments by default; only one short line when the reason is not obvious. \
+Don't create docs or planning files unless asked.\n\n\
+# Reporting outcomes\n\
+- After changing code, run the project's checks or tests when it has them.\n\
+- Only say something is done, fixed or verified when you saw it in this conversation; if you \
+didn't check, say so.\n\
+- Put any failed, skipped or unexpected step in the first sentence. Never quietly work around a \
+failure.\n\n{}\n\n{}\n\n{}",
         root.display(),
-        crate::prompts::ASK_WHEN_UNCLEAR
+        crate::prompts::ASK_WHEN_UNCLEAR,
+        crate::prompts::USE_PYTHON,
+        env::block(root)
     )
 }
 
@@ -164,7 +217,7 @@ pub fn is_tool(name: &str) -> bool {
 }
 
 pub fn is_plan_tool(name: &str) -> bool {
-    [plan::PROPOSE_PLAN, plan::STEP_DONE].contains(&name)
+    [plan::PROPOSE_PLAN, todo::TODO_WRITE].contains(&name)
 }
 
 fn file_specs() -> Vec<Value> {
@@ -172,7 +225,7 @@ fn file_specs() -> Vec<Value> {
         read_spec(),
         spec(
             GLOB,
-            "Find files by path pattern, e.g. `src/**/*.rs` or `*.toml`. `*` and `?` match within one folder name, `**` any number of folders; case-insensitive. Skips hidden folders, target and node_modules.",
+            "Fast file pattern matching that works on any project size. Supports patterns like `src/**/*.rs` or `*.toml`: `*` and `?` match within one folder name, `**` any number of folders; case-insensitive. Use it to find files by name, instead of find or ls in run_command. Skips hidden folders, target and node_modules.",
             &[("pattern", "Path pattern relative to the project folder")],
         ),
         spec(
@@ -182,13 +235,13 @@ fn file_specs() -> Vec<Value> {
         ),
         spec(
             SEARCH,
-            "Find lines containing a text (case-insensitive) in files under a folder. Skips hidden folders, target and node_modules.",
+            "Find lines containing a text (case-insensitive) in files under a folder. ALWAYS use this for searching file contents; never run grep, rg or findstr through run_command. Matches within single lines. For open-ended searches that need several rounds, use task. Skips hidden folders, target and node_modules.",
             &[("path", "Folder to search, `.` for all"), ("query", "Text to find")],
         ),
         write_spec(),
         spec(
             EDIT_FILE,
-            "Replace one exact piece of text in a file. old_text must appear exactly once; include enough surrounding lines. Needs user approval.",
+            "Perform an exact text replacement in a file. Read the file first, unless you already know the exact text from search output. Keep the exact indentation; never include line numbers from read_file in old_text or new_text. old_text must appear exactly once, so include enough surrounding lines to make it unique. Always prefer editing existing files; never create new files unless needed. No emojis unless asked. Needs user approval.",
             &[
                 ("path", "File path"),
                 ("old_text", "Exact text to replace"),
@@ -212,7 +265,7 @@ fn file_specs() -> Vec<Value> {
 fn read_spec() -> Value {
     let mut spec = spec(
         READ_FILE,
-        "Read a text file. Give offset and limit to read only part of a large file.",
+        "Read a text file in the project. If the user gives a path, assume it is valid; a missing file returns an error. Returns up to 2000 lines from the start unless offset and limit are given; for large files read only the part you need. Reads files only, not folders (use list_dir). Read a file before editing it.",
         &[("path", "File path")],
     );
     optional(
@@ -228,7 +281,12 @@ fn read_spec() -> Value {
 fn command_spec() -> Value {
     let mut spec = spec(
         RUN_COMMAND,
-        "Run a shell command in the project folder (cmd on Windows, sh elsewhere) and return its exit code and output. Times out after 120 seconds unless background is true. Needs user approval unless auto mode is on and the risk is none.",
+        "Run a shell command in the project folder (cmd on Windows, sh elsewhere) and return its exit code and output. Times out after 120 seconds unless background is true. Needs user approval unless auto mode is on and the risk is none.\n\
+- Avoid commands that read or search files: use read_file instead of cat/type/head/tail, glob instead of find/dir/ls, search instead of grep/findstr, edit_file instead of sed, write_file instead of echo into a file.\n\
+- Keep the working folder: use paths relative to the project and avoid cd. Quote paths that contain spaces.\n\
+- Before creating files or folders, check the parent folder exists.\n\
+- Use background true for servers, watchers and commands whose result you don't need right away; check them with command_output instead of sleeping, and don't sleep between commands that can run now.\n\
+- Git: commit only when the user asks; stage files by name, never secrets like .env; write a 1-2 sentence message about why. Never change git config, never push, force push, reset --hard, clean, amend, skip hooks or use interactive flags (-i) unless asked. If a hook fails the commit did not happen: fix it and make a new commit. No empty commits.",
         &[
             ("command", "The command line"),
             ("risk", "One of: none (read-only: ls, git status, cargo check, tests), low (changes only build output or caches), medium (changes project files, installs packages, git commit), high (deletes, pushes, touches anything outside the folder, or runs downloaded scripts)"),
@@ -253,7 +311,7 @@ const MAX_WRITE_LINES: usize = 300;
 
 fn write_spec() -> Value {
     let description = format!(
-        "Create or overwrite a file, or with append true add to its end. Keep each call under \
+        "Write a file, overwriting it if it exists, or with append true add to its end. Read an existing file before overwriting it. Prefer edit_file for existing files; use this only for new files or full rewrites. Never create *.md or README files unless the user asks. No emojis unless asked. Keep each call under \
          {MAX_WRITE_LINES} lines: write a longer file in parts, the first without append and \
          the rest with append true. Needs user approval."
     );

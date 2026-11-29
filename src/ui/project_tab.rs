@@ -9,14 +9,14 @@ use super::approval_card;
 use super::chat_page::ChatPage;
 use super::code_page::CodePage;
 use super::composer::Composer;
-use super::details_panel::Details;
+use super::details_panel::{Details, SideTab};
 use super::icons;
 use super::plan_panel::{self, PlanAction};
 use super::questions_card::{self, QuestionsAnswer};
 use super::run::{Phase, Run};
 use super::run_controls::{self, Control};
 use super::run_log::SavedRun;
-use super::sidebar::{self, Mode};
+use super::sidebar::Mode;
 use super::step_chat::{StepChat, StepChatAction};
 use super::transcript::{self, OptionsAction};
 use crate::agent::Task;
@@ -78,8 +78,8 @@ impl ProjectTab {
     /// A reply, run, check or step chat is in progress.
     pub fn is_working(&self) -> bool {
         self.run.is_busy()
-            || self.chat.is_busy()
-            || self.code.is_busy()
+            || self.chat.is_working()
+            || self.code.is_working()
             || self.step_chat.as_ref().is_some_and(StepChat::is_busy)
     }
 
@@ -114,6 +114,8 @@ impl ProjectTab {
                 folder: self.folder.clone(),
                 changed: Vec::new(),
                 project,
+                changes_tab: false,
+                status: self.status_badge(),
             },
             Mode::Code => Details {
                 usage: self.code.usage(),
@@ -121,6 +123,8 @@ impl ProjectTab {
                 folder: self.code.folder(),
                 changed: self.code.changed_paths(),
                 project,
+                changes_tab: true,
+                status: self.status_badge(),
             },
             Mode::Agent => Details {
                 usage: self.run.usage(),
@@ -128,7 +132,29 @@ impl ProjectTab {
                 folder: self.run.folder(),
                 changed: Vec::new(),
                 project,
+                changes_tab: false,
+                status: self.status_badge(),
             },
+        }
+    }
+
+    /// The right sidebar's Status or Changes tab for the mode on screen.
+    pub fn show_side_tab(&mut self, ui: &mut egui::Ui, tab: SideTab) {
+        match (tab, self.mode) {
+            (SideTab::Changes, Mode::Code) => self.code.show_changes(ui),
+            (SideTab::Changes, _) => {}
+            (SideTab::Status, Mode::Chat) => self.chat.view_mut().show_status(ui),
+            (SideTab::Status, Mode::Code) => self.code.view_mut().show_status(ui),
+            (SideTab::Status, Mode::Agent) => self.run.show_status(ui),
+        }
+    }
+
+    /// The Status tab's dot: working, and whether an error came since it was last open.
+    fn status_badge(&self) -> (bool, bool) {
+        match self.mode {
+            Mode::Chat => self.chat.view().status_badge(),
+            Mode::Code => self.code.view().status_badge(),
+            Mode::Agent => self.run.status_badge(),
         }
     }
 
@@ -167,18 +193,35 @@ impl ProjectTab {
         self.mode = Mode::Agent;
     }
 
-    pub fn show_sidebar(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        settings: &mut Settings,
-    ) {
-        sidebar::mode_switch(ui, &mut self.mode);
-        ui.add_space(12.0);
+    /// The mode's part of the left sidebar: recents, the plan, the project.
+    pub fn show_sidebar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, settings: &Settings) {
         match self.mode {
             Mode::Agent => self.show_side_panel(ui, ctx, settings),
             Mode::Chat => self.chat.show_sidebar(ui),
-            Mode::Code => self.code.show_sidebar(ui, settings),
+            Mode::Code => self.code.show_sidebar(ui),
+        }
+    }
+
+    /// A blank chat or run in the mode on screen. A replying chat keeps going in the
+    /// background; a new agent run waits until the current one is over.
+    pub fn can_start_new(&self) -> bool {
+        match self.mode {
+            Mode::Agent => !self.run.is_busy(),
+            Mode::Chat | Mode::Code => true,
+        }
+    }
+
+    pub fn start_new(&mut self) {
+        if !self.can_start_new() {
+            return;
+        }
+        match self.mode {
+            Mode::Chat => self.chat.start_new(),
+            Mode::Code => self.code.start_new(),
+            Mode::Agent => {
+                self.step_chat = None;
+                self.run.reset();
+            }
         }
     }
 
@@ -194,8 +237,8 @@ impl ProjectTab {
     pub fn stop_current(&mut self) {
         match self.mode {
             Mode::Agent => self.stop_agent(),
-            Mode::Chat if self.chat.is_busy() => self.chat.interrupt(),
-            Mode::Code if self.code.is_busy() => self.code.interrupt(),
+            Mode::Chat if self.chat.view().is_busy() => self.chat.interrupt(),
+            Mode::Code if self.code.view().is_busy() => self.code.interrupt(),
             _ => {}
         }
     }

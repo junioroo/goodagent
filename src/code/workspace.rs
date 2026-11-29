@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use serde_json::Value;
 
-use super::plan::{self, PROPOSE_PLAN, STEP_DONE};
+use super::plan::{self, PROPOSE_PLAN};
 use super::risk::{self, Risk};
+use super::todo::{self, Todo, TODO_WRITE};
 use super::{CodeTools, FileChange, RUN_COMMAND};
 use crate::tools;
 
@@ -25,7 +26,8 @@ pub enum Request {
     Plan(plan::Proposal),
     /// A plan approved without asking (vibe mode); shown, no answer needed.
     PlanApproved(plan::Proposal),
-    StepDone(usize),
+    /// The model wrote its todo list, or an approved plan started a new one.
+    Todos(Vec<Todo>),
 }
 
 pub enum Answer {
@@ -78,6 +80,8 @@ pub struct CodeFlags {
     approvals: Arc<AtomicU8>,
     /// The latest approved plan; the UI sets it for a reopened chat.
     plan: Arc<Mutex<Option<plan::Pinned>>>,
+    /// The model's todo list; the UI sets it for a reopened chat.
+    todos: Arc<Mutex<Vec<Todo>>>,
 }
 
 impl CodeFlags {
@@ -100,11 +104,16 @@ impl CodeFlags {
         }
     }
 
-    fn mark_step_done(&self, index: usize) {
-        if let Ok(mut plan) = self.plan.lock() {
-            if let Some(plan) = plan.as_mut() {
-                plan.mark_done(index);
-            }
+    pub fn todos(&self) -> Vec<Todo> {
+        self.todos
+            .lock()
+            .map(|todos| todos.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_todos(&self, list: Vec<Todo>) {
+        if let Ok(mut todos) = self.todos.lock() {
+            *todos = list;
         }
     }
 }
@@ -115,7 +124,7 @@ pub struct Workspace {
     flags: CodeFlags,
     plan_required: bool,
     plan_approved: bool,
-    /// Sent on to an open step and no step was marked done since.
+    /// Sent on to an open todo item and no item was completed since.
     nudged: bool,
 }
 
@@ -135,54 +144,61 @@ impl Workspace {
         &self.tools.root
     }
 
-    /// The latest approved plan with its done steps, for every request.
+    /// The approved plan and the todo list, for every request. The plan's steps are left out
+    /// when the todo list holds them, and both are left out once every item is completed.
     pub fn plan_note(&self) -> Option<String> {
-        self.flags.plan().map(|plan| plan.note())
+        let todos = self.flags.todos();
+        if !todos.is_empty() && todo::next_open(&todos).is_none() {
+            return None;
+        }
+        let steps = todos.is_empty();
+        let plan = self.flags.plan().and_then(|plan| plan.note(steps));
+        let todos = (!todos.is_empty()).then(|| todo::note(&todos));
+        let notes: Vec<String> = plan.into_iter().chain(todos).collect();
+        (!notes.is_empty()).then(|| notes.join("\n\n"))
     }
 
-    /// The next open step of this turn's approved plan (index and text), when the model ended a
-    /// reply before it; only once until another step is marked done, so the model can stop.
+    /// The next open todo item (index and text) when the model ended a reply before finishing
+    /// this turn's approved plan; only once until another item is completed, so it can stop.
     pub fn next_step(&mut self) -> Option<(usize, String)> {
         if !self.plan_approved || self.nudged {
             return None;
         }
-        let plan = self.flags.plan()?;
-        let index = plan.next_open()?;
+        let todos = self.flags.todos();
+        let index = todo::next_open(&todos)?;
         self.nudged = true;
-        Some((index, plan.steps[index].clone()))
+        Some((index, todos[index].content.clone()))
+    }
+
+    /// Sent with the turn's requests while plan-first still waits for an approved plan; kept out
+    /// of the saved message so each message doesn't carry a copy.
+    pub fn turn_note(&self) -> Option<&'static str> {
+        (self.plan_required && !self.plan_approved).then_some(plan::PLAN_FIRST_NOTE)
     }
 
     pub fn handles(name: &str) -> bool {
-        CodeTools::handles(name) || [PROPOSE_PLAN, STEP_DONE].contains(&name)
+        CodeTools::handles(name) || [PROPOSE_PLAN, TODO_WRITE].contains(&name)
     }
 
-    /// Starts a user turn; returns the message text the model should see.
-    pub fn start_turn(&mut self, text: &str) -> String {
+    /// Starts a user turn: plan-first applies to it if it is on, and no plan is approved yet.
+    pub fn start_turn(&mut self) {
         self.plan_required = self.flags.plan_first.load(Ordering::Relaxed);
         self.plan_approved = false;
         self.nudged = false;
-        if self.plan_required {
-            format!("{text}{}", plan::PLAN_FIRST_NOTE)
-        } else {
-            text.to_string()
-        }
     }
 
     pub fn call(
         &mut self,
         name: &str,
         raw: &str,
-        mut ask: impl FnMut(Request) -> Answer,
+        ask: impl FnMut(Request) -> Answer,
     ) -> Result<String> {
         let arguments = tools::parse_arguments(raw)?;
         match name {
             PROPOSE_PLAN => Ok(self.propose(plan::proposal(&arguments)?, ask)),
-            STEP_DONE => {
-                let index = plan::step_index(&arguments)?;
-                self.flags.mark_step_done(index);
-                self.nudged = false;
-                ask(Request::StepDone(index));
-                Ok("Marked as done.".into())
+            TODO_WRITE => {
+                self.write_todos(todo::parse(&arguments)?, ask);
+                Ok(TODOS_SAVED.into())
             }
             _ if !CodeTools::needs_approval(name) => self.tools.call(name, &arguments),
             _ if self.plan_required && !self.plan_approved => Ok(plan::NOT_APPROVED.into()),
@@ -230,9 +246,21 @@ impl Workspace {
         Ok(output)
     }
 
-    fn approve(&mut self, proposal: plan::Proposal) {
+    /// Pins the plan and starts a new todo list from its steps.
+    fn approve(&mut self, proposal: plan::Proposal, ask: &mut impl FnMut(Request) -> Answer) {
         self.plan_approved = true;
+        let todos = todo::from_steps(&proposal.steps);
         self.flags.set_plan(Some(plan::Pinned::new(proposal)));
+        self.write_todos(todos, ask);
+    }
+
+    /// Replaces the list; completing an item allows another nudge to the next one.
+    fn write_todos(&mut self, todos: Vec<Todo>, mut ask: impl FnMut(Request) -> Answer) {
+        if todo::completed(&todos) > todo::completed(&self.flags.todos()) {
+            self.nudged = false;
+        }
+        self.flags.set_todos(todos.clone());
+        ask(Request::Todos(todos));
     }
 
     fn propose(
@@ -248,12 +276,12 @@ impl Workspace {
                 steps: proposal.steps.clone(),
                 ..Default::default()
             };
-            self.approve(proposal);
+            self.approve(proposal, &mut ask);
             return plan::approved_reply(&review);
         }
         match ask(Request::Plan(proposal)) {
             Answer::Plan(review) => {
-                self.approve(review.plan());
+                self.approve(review.plan(), &mut ask);
                 plan::approved_reply(&review)
             }
             Answer::Discuss(review) => plan::discuss_reply(&review),
@@ -261,6 +289,9 @@ impl Workspace {
         }
     }
 }
+
+const TODOS_SAVED: &str =
+    "Todo list saved. Keep working on the item in progress and update the list as you go.";
 
 fn command_risk(arguments: &Value) -> Risk {
     let command = arguments["command"].as_str().unwrap_or_default();
@@ -304,13 +335,14 @@ mod tests {
     #[test]
     fn vibe_approves_the_plan_and_every_change_without_asking() {
         let mut ws = with_approvals(true, Approvals::Vibe);
-        ws.start_turn("go");
+        ws.start_turn();
         let mut seen = Vec::new();
         let mut call = |name: &str, raw: &str| {
             ws.call(name, raw, |request| {
                 seen.push(match request {
                     Request::PlanApproved(_) => "plan shown",
                     Request::Changed(_) => "change shown",
+                    Request::Todos(_) => "todos shown",
                     _ => "asked",
                 });
                 Answer::Deny
@@ -323,46 +355,67 @@ mod tests {
         assert!(written.starts_with("[auto-approved]"));
         let risky = call("run_command", r#"{"command":"echo hi","risk":"high"}"#);
         assert!(risky.starts_with("[auto-approved, risk: high]"));
-        assert_eq!(seen, vec!["plan shown", "change shown"]);
+        assert_eq!(seen, vec!["plan shown", "todos shown", "change shown"]);
+    }
+
+    const STEPS: &str = r#"{"steps":["read the code","write the fix"]}"#;
+
+    fn write_todos(ws: &mut Workspace, first: &str, second: &str) {
+        let raw = format!(
+            r#"{{"todos":[{{"content":"read the code","status":"{first}"}},{{"content":"write the fix","status":"{second}"}}]}}"#
+        );
+        ws.call(TODO_WRITE, &raw, |_| Answer::Deny).unwrap();
     }
 
     #[test]
-    fn the_approved_plan_is_pinned_with_its_done_steps() {
+    fn an_approved_plan_starts_the_todo_list_which_is_pinned() {
         let mut ws = with_approvals(true, Approvals::Vibe);
-        ws.start_turn("go");
+        ws.start_turn();
         assert_eq!(ws.plan_note(), None);
-        let steps = r#"{"steps":["read the code","write the fix"]}"#;
-        ws.call(PROPOSE_PLAN, steps, |_| Answer::Deny).unwrap();
-        ws.call(STEP_DONE, r#"{"step":1}"#, |_| Answer::Deny)
-            .unwrap();
-        ws.start_turn("next message");
+        let mut shown = Vec::new();
+        ws.call(PROPOSE_PLAN, STEPS, |request| {
+            if let Request::Todos(todos) = request {
+                shown = todos;
+            }
+            Answer::Deny
+        })
+        .unwrap();
+        assert_eq!(
+            shown,
+            todo::from_steps(&["read the code".into(), "write the fix".into()])
+        );
+        write_todos(&mut ws, "completed", "in_progress");
+        ws.start_turn();
         let note = ws.plan_note().expect("kept across turns");
+        assert!(
+            !note.contains("Steps:"),
+            "the todo list holds the steps: {note}"
+        );
         assert!(note.contains("1. [done] read the code"), "{note}");
-        assert!(note.contains("2. [ ] write the fix"), "{note}");
+        assert!(note.contains("2. [in progress] write the fix"), "{note}");
     }
 
     #[test]
-    fn an_open_step_of_the_approved_plan_is_started_next() {
+    fn an_open_item_of_the_approved_plan_is_started_next() {
         let mut ws = with_approvals(true, Approvals::Vibe);
-        ws.start_turn("go");
-        let steps = r#"{"steps":["read the code","write the fix"]}"#;
-        ws.call(PROPOSE_PLAN, steps, |_| Answer::Deny).unwrap();
-        ws.call(STEP_DONE, r#"{"step":1}"#, |_| Answer::Deny)
-            .unwrap();
+        ws.start_turn();
+        ws.call(PROPOSE_PLAN, STEPS, |_| Answer::Deny).unwrap();
+        write_todos(&mut ws, "completed", "pending");
         assert_eq!(ws.next_step(), Some((1, "write the fix".into())));
         assert_eq!(ws.next_step(), None, "no progress since");
-        ws.call(STEP_DONE, r#"{"step":2}"#, |_| Answer::Deny)
-            .unwrap();
-        assert_eq!(ws.next_step(), None, "all steps done");
+        write_todos(&mut ws, "completed", "in_progress");
+        assert_eq!(ws.next_step(), None, "a rewrite without progress");
+        write_todos(&mut ws, "completed", "completed");
+        assert_eq!(ws.next_step(), None, "all items done");
     }
 
     #[test]
     fn a_plan_from_an_earlier_turn_is_not_continued() {
         let mut ws = with_approvals(true, Approvals::Vibe);
-        ws.start_turn("go");
+        ws.start_turn();
         ws.call(PROPOSE_PLAN, r#"{"steps":["a","b"]}"#, |_| Answer::Deny)
             .unwrap();
-        ws.start_turn("an unrelated question");
+        ws.start_turn();
         assert_eq!(ws.next_step(), None);
     }
 
@@ -381,7 +434,7 @@ mod tests {
     #[test]
     fn auto_runs_risk_none_commands_and_file_edits() {
         let mut ws = with_flags(false, true);
-        ws.start_turn("go");
+        ws.start_turn();
         let (output, asked) = run(
             &mut ws,
             "run_command",
@@ -396,7 +449,7 @@ mod tests {
     #[test]
     fn approved_writes_are_previewed_and_reported() {
         let mut ws = with_flags(false, false);
-        ws.start_turn("go");
+        ws.start_turn();
         let mut seen = Vec::new();
         ws.call("write_file", WRITE, |request| {
             seen.push(match request {
@@ -413,7 +466,7 @@ mod tests {
     #[test]
     fn auto_still_asks_for_risky_or_undeclared_commands() {
         let mut ws = with_flags(false, true);
-        ws.start_turn("go");
+        ws.start_turn();
         for raw in [
             r#"{"command":"echo hi","risk":"low"}"#,
             r#"{"command":"echo hi"}"#,
@@ -428,7 +481,7 @@ mod tests {
     #[test]
     fn manual_asks_even_for_risk_none() {
         let mut ws = with_flags(false, false);
-        ws.start_turn("go");
+        ws.start_turn();
         let (_, asked) = run(
             &mut ws,
             "run_command",
@@ -442,7 +495,7 @@ mod tests {
     #[test]
     fn plan_first_blocks_changes_until_a_plan_is_approved() {
         let mut ws = workspace(true);
-        ws.start_turn("fix it");
+        ws.start_turn();
         let blocked = ws.call("write_file", WRITE, |_| Answer::Approve).unwrap();
         assert_eq!(blocked, plan::NOT_APPROVED);
         let plan = r#"{"steps":["write the file"]}"#;
@@ -464,7 +517,7 @@ mod tests {
     #[test]
     fn discussing_a_plan_keeps_changes_blocked() {
         let mut ws = workspace(true);
-        ws.start_turn("fix it");
+        ws.start_turn();
         let plan = r#"{"steps":["write the file"]}"#;
         let discuss = Answer::Discuss(plan::Review {
             message: "why this file?".into(),
@@ -482,7 +535,8 @@ mod tests {
     #[test]
     fn without_plan_first_changes_only_need_approval() {
         let mut ws = workspace(false);
-        assert_eq!(ws.start_turn("hi"), "hi");
+        ws.start_turn();
+        assert_eq!(ws.turn_note(), None);
         let denied = ws.call("write_file", WRITE, |_| Answer::Deny).unwrap();
         assert_eq!(denied, "Denied by the user.");
     }
@@ -490,12 +544,49 @@ mod tests {
     #[test]
     fn a_new_turn_needs_a_new_plan() {
         let mut ws = workspace(true);
-        ws.start_turn("one");
+        ws.start_turn();
         let plan = r#"{"steps":["a"]}"#;
         ws.call(PROPOSE_PLAN, plan, |_| Answer::Plan(review(&["a"])))
             .unwrap();
-        ws.start_turn("two");
+        ws.start_turn();
         let blocked = ws.call("write_file", WRITE, |_| Answer::Approve).unwrap();
         assert_eq!(blocked, plan::NOT_APPROVED);
+    }
+
+    /// The note was pasted into the saved message, so every message kept a copy.
+    #[test]
+    fn the_plan_first_note_is_sent_with_the_turn_but_not_saved_in_the_message() {
+        let mut ws = with_approvals(true, Approvals::Vibe);
+        ws.start_turn();
+        assert_eq!(ws.turn_note(), Some(plan::PLAN_FIRST_NOTE));
+        ws.call(PROPOSE_PLAN, STEPS, |_| Answer::Deny).unwrap();
+        assert_eq!(ws.turn_note(), None, "approved");
+        assert_eq!(workspace(false).turn_note(), None);
+    }
+
+    /// The steps were sent twice, and a finished plan was still sent with unrelated requests.
+    #[test]
+    fn plan_steps_are_sent_once_and_a_finished_list_drops_the_plan() {
+        let mut ws = with_approvals(true, Approvals::Vibe);
+        ws.start_turn();
+        ws.call(PROPOSE_PLAN, STEPS, |_| Answer::Deny).unwrap();
+        let note = ws.plan_note().unwrap();
+        assert!(!note.contains("Steps:"), "{note}");
+        assert!(note.contains("1. [ ] read the code"), "{note}");
+        write_todos(&mut ws, "completed", "completed");
+        assert_eq!(ws.plan_note(), None);
+    }
+
+    #[test]
+    fn a_plan_without_a_todo_list_still_sends_its_steps() {
+        let ws = workspace(false);
+        ws.flags.set_plan(Some(plan::Pinned::new(plan::Proposal {
+            steps: vec!["a".into()],
+            ..Default::default()
+        })));
+        assert!(ws.plan_note().unwrap().contains(
+            "Steps:
+1. a"
+        ));
     }
 }

@@ -16,9 +16,14 @@ pub const CALL_PREFIX: &str = "task/";
 pub const FIXED: usize = 2;
 
 const NOTE: &str = "\n\nYou are a sub-agent: another assistant gave you the task below and \
-cannot see your work, only your final reply. Do the task with the tools, then reply with a \
-concise report of what you found or changed (files, paths, line numbers, results). Don't ask \
-questions; make reasonable assumptions and state them.";
+cannot see your work, only your final reply. Complete the task fully: don't gold-plate it, but \
+don't leave it half done. Search broadly when you don't know where something is, then narrow \
+down; if one approach finds nothing, try others and check several places and naming styles. \
+Use read_file when you know the path. Don't create files unless the task needs them; prefer \
+editing existing files and never create docs or README files. You are the agent for this task: \
+do it yourself rather than handing it on. Don't ask questions; make reasonable assumptions and \
+state them. End with a concise report of what you did and found (files, paths, line numbers, \
+results); the caller passes it on, so include only what matters.";
 const STOPPED: &str = "The sub-agent stopped before finishing.";
 
 /// What a sub-agent needs from the conversation that started it.
@@ -32,6 +37,8 @@ pub trait Worker {
     fn fit(&mut self, messages: &mut Vec<Message>, archive: &mut Vec<Message>) -> Result<()>;
     /// Shows a problem that doesn't stop the sub-agent.
     fn warn(&mut self, text: String);
+    /// Shows a reply the sub-agent wrote between its tool calls, for the Status tab.
+    fn replied(&mut self, text: &str);
 }
 
 pub fn spec() -> Value {
@@ -39,7 +46,7 @@ pub fn spec() -> Value {
         "type": "function",
         "function": {
             "name": TASK,
-            "description": "Hand a self-contained task to a sub-agent. It works in its own fresh context with your tools (changes still need the user's approval) and returns only its final report. Use it for broad searches or exploration that would fill your context, or for an independent piece of work. It can't see this conversation, so give it everything it needs.",
+            "description": "Hand a self-contained task to a sub-agent. It works in its own fresh context with your tools (changes still need the user's approval) and returns only its final report. Use it for broad searches or exploration that would fill your context, or for an independent piece of work. Don't use it for a few reads, one search, a short edit or a check you can do yourself, and don't start several for one small task. It can't see this conversation, so the prompt must be self-contained: the goal, file paths and line numbers, what you already ruled out, and whether it should change code or only research. Never write \"based on your findings, fix it\"; say exactly what to do. Its report is not shown to the user, so pass on what matters. Don't redo its work, but check its actual changes before calling the work done.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -98,6 +105,9 @@ pub fn run(
         }
         let mut reply = worker.ask(&messages, specs)?;
         llm::ensure_call_ids(&mut reply.tool_calls, messages.len());
+        if !reply.content.trim().is_empty() {
+            worker.replied(&reply.content);
+        }
         let calls = reply.tool_calls.clone();
         messages.push(reply);
         if calls.is_empty() {
@@ -129,6 +139,7 @@ mod tests {
     struct Fake {
         replies: Vec<Message>,
         ran: Vec<String>,
+        said: Vec<String>,
         max_turns: usize,
     }
 
@@ -152,6 +163,10 @@ mod tests {
         }
 
         fn warn(&mut self, _text: String) {}
+
+        fn replied(&mut self, text: &str) {
+            self.said.push(text.to_string());
+        }
     }
 
     fn calling(name: &str) -> Message {
@@ -172,11 +187,17 @@ mod tests {
         let mut fake = Fake {
             replies: vec![calling("glob"), Message::assistant("found it in a.rs")],
             ran: Vec::new(),
+            said: Vec::new(),
             max_turns: 10,
         };
         let report = run(&mut fake, "system", "find it", &[]).unwrap();
         assert_eq!(report, "found it in a.rs");
         assert_eq!(fake.ran, vec!["glob"]);
+        assert_eq!(
+            fake.said,
+            ["looking", "found it in a.rs"],
+            "each reply reaches the UI"
+        );
     }
 
     #[test]
@@ -184,6 +205,7 @@ mod tests {
         let mut fake = Fake {
             replies: vec![calling("glob")],
             ran: Vec::new(),
+            said: Vec::new(),
             max_turns: 1,
         };
         let report = run(&mut fake, "system", "find it", &[]).unwrap();

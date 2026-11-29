@@ -14,7 +14,17 @@ pub fn run(root: &Path, command: &str) -> Result<String> {
     if command.trim().is_empty() {
         bail!("command is empty");
     }
-    let mut child = shell(command)
+    let (code, output) = run_program(shell(command), root, TIMEOUT)?;
+    Ok(format!("exit code: {code}\n{}", tail(&output)))
+}
+
+/// Runs `program` in `root`, stopping it after `timeout`; returns its exit code and output.
+pub fn run_program(
+    mut program: Command,
+    root: &Path,
+    timeout: Duration,
+) -> Result<(String, String)> {
+    let mut child = program
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -23,9 +33,8 @@ pub fn run(root: &Path, command: &str) -> Result<String> {
         .context("could not start the command")?;
     let stdout = read_in_background(child.stdout.take());
     let stderr = read_in_background(child.stderr.take());
-    let code = wait(&mut child)?;
-    let output = format!("{}{}", join(stdout), join(stderr));
-    Ok(format!("exit code: {code}\n{}", tail(&output)))
+    let code = wait(&mut child, timeout)?;
+    Ok((code, format!("{}{}", join(stdout), join(stderr))))
 }
 
 #[cfg(windows)]
@@ -82,7 +91,7 @@ pub fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn wait(child: &mut Child) -> Result<String> {
+fn wait(child: &mut Child, timeout: Duration) -> Result<String> {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -90,9 +99,9 @@ fn wait(child: &mut Child) -> Result<String> {
                 .code()
                 .map_or_else(|| "none".into(), |c| c.to_string()));
         }
-        if started.elapsed() > TIMEOUT {
+        if started.elapsed() > timeout {
             let _ = child.kill();
-            bail!("command timed out after {} seconds", TIMEOUT.as_secs());
+            bail!("timed out after {} seconds", timeout.as_secs());
         }
         thread::sleep(Duration::from_millis(50));
     }

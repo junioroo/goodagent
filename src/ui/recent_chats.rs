@@ -1,19 +1,23 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, RichText};
 
-use super::chat_store::{self, ChatSummary, CodeState, SavedChat};
+use super::background::Mark;
+use super::chat_store::{self, ChatFile, ChatSummary, CodeFile, SavedChat};
 use super::chat_tree::ChatTree;
+use super::icons::{self, Icon};
 use super::run_log;
+use super::widgets;
 use crate::theme;
 
 pub enum RecentAction {
-    Open(Box<SavedChat>),
+    /// A saved chat to show; the page makes its path current once the old chat is parked.
+    Open(Box<SavedChat>, PathBuf),
+    /// A chat still replying in the background, to bring back on screen.
+    Switch(PathBuf),
     /// The chat shown was deleted.
     DeletedCurrent,
-    /// Start a blank chat; the next save goes to a new file.
-    New,
 }
 
 /// Saving of the current conversation and the list of recent ones for a sidebar.
@@ -39,33 +43,66 @@ impl Recent {
         recent
     }
 
+    /// A list that never read the saved chats, for tests.
+    #[cfg(test)]
+    pub fn empty(kind: &'static str) -> Self {
+        Self {
+            kind,
+            folder: String::new(),
+            current: None,
+            list: Vec::new(),
+            error: None,
+        }
+    }
+
     /// The next save starts a new file.
     pub fn start_new(&mut self) {
         self.current = None;
     }
 
-    /// Writes the chat. While a reply runs the list is only refreshed for a new file,
-    /// since refreshing reads every saved chat.
-    pub fn save(&mut self, tree: &ChatTree, replying: bool, code: Option<CodeState>) {
+    pub fn current(&self) -> Option<&PathBuf> {
+        self.current.as_ref()
+    }
+
+    pub fn set_current(&mut self, path: PathBuf) {
+        self.current = Some(path);
+    }
+
+    /// Writes the chat on screen. While a reply runs the list is only refreshed for a new
+    /// file, since refreshing reads every saved chat.
+    pub fn save(&mut self, tree: &ChatTree, replying: bool, code: Option<CodeFile<'_>>) {
         if tree.is_empty() {
             return;
         }
         let is_new = self.current.is_none();
         let path = self
             .current
-            .get_or_insert_with(|| chat_store::new_path(now_millis()));
-        let chat = SavedChat {
-            kind: self.kind.to_string(),
-            folder: self.folder.clone(),
+            .get_or_insert_with(|| chat_store::new_path(now_millis()))
+            .clone();
+        // A new file always refreshes the list, so it shows up there.
+        self.save_to(&path, tree, replying && !is_new, code);
+    }
+
+    /// Writes a chat to `path`, also one replying in the background.
+    pub fn save_to(
+        &mut self,
+        path: &Path,
+        tree: &ChatTree,
+        replying: bool,
+        code: Option<CodeFile<'_>>,
+    ) {
+        let chat = ChatFile {
+            kind: self.kind,
+            folder: &self.folder,
             title: tree.title(),
             updated_at: run_log::unix_now(),
-            tree: tree.clone(),
+            tree,
             code,
         };
         self.error = chat_store::save(path, &chat)
             .err()
             .map(|e| format!("Could not save the chat: {e:#}"));
-        if is_new || !replying {
+        if !replying {
             self.refresh();
         }
     }
@@ -74,60 +111,45 @@ impl Recent {
         self.list = chat_store::list(self.kind, &self.folder);
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, enabled: bool) -> Option<RecentAction> {
+    /// The list, with `marks` on the chats that are replying.
+    pub fn show(&mut self, ui: &mut egui::Ui, marks: &[(PathBuf, Mark)]) -> Option<RecentAction> {
         let mut action = None;
-        theme::section(ui, "recent chats", |ui| {
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ new chat"))
-                .clicked()
-            {
-                self.start_new();
-                action = Some(RecentAction::New);
-            }
-            ui.add_space(4.0);
+        theme::section(ui, "recents", |ui| {
             if let Some(error) = &self.error {
                 ui.label(RichText::new(error).color(theme::red()).small());
             }
             if self.list.is_empty() {
-                ui.label(theme::muted("no saved chats yet").small());
+                ui.label(theme::muted("Your chats show up here.").small());
             }
-            ui.add_enabled_ui(enabled, |ui| {
-                action = action.take().or(self.rows(ui));
-            });
+            action = self.rows(ui, marks);
         });
         action
     }
 
-    fn rows(&mut self, ui: &mut egui::Ui) -> Option<RecentAction> {
+    fn rows(&mut self, ui: &mut egui::Ui, marks: &[(PathBuf, Mark)]) -> Option<RecentAction> {
         let mut clicked = None;
         for (index, chat) in self.list.iter().enumerate() {
             let selected = self.current.as_ref() == Some(&chat.path);
+            let mark = marks.iter().find(|(p, _)| *p == chat.path).map(|(_, m)| *m);
             ui.push_id(index, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.small_button("x").on_hover_text("delete").clicked() {
-                        clicked = Some((index, false));
-                    }
-                    if title_label(ui, chat, selected) {
-                        clicked = Some((index, true));
-                    }
-                });
+                if let Some(open) = row(ui, chat, selected, mark) {
+                    clicked = Some((index, open, mark.is_some()));
+                }
             });
         }
-        let (index, open) = clicked?;
+        let (index, open, running) = clicked?;
         let path = self.list[index].path.clone();
-        if open {
-            self.open(path)
-        } else {
-            self.delete(path)
+        match (open, running) {
+            (false, _) => self.delete(path),
+            _ if self.current.as_ref() == Some(&path) => None,
+            (true, true) => Some(RecentAction::Switch(path)),
+            (true, false) => self.open(path),
         }
     }
 
     fn open(&mut self, path: PathBuf) -> Option<RecentAction> {
         match chat_store::load(&path) {
-            Ok(chat) => {
-                self.current = Some(path);
-                Some(RecentAction::Open(Box::new(chat)))
-            }
+            Ok(chat) => Some(RecentAction::Open(Box::new(chat), path)),
             Err(err) => {
                 self.error = Some(format!("Could not open the chat: {err:#}"));
                 None
@@ -146,19 +168,47 @@ impl Recent {
     }
 }
 
-/// A clickable title cut to the sidebar width, so long titles never widen the panel.
-fn title_label(ui: &mut egui::Ui, chat: &ChatSummary, selected: bool) -> bool {
-    let color = if selected {
-        theme::accent_text()
-    } else {
-        theme::text()
-    };
-    let label = egui::Label::new(RichText::new(title(chat)).color(color))
-        .truncate()
-        .sense(egui::Sense::click());
-    ui.add(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+/// A chat row cut to the sidebar width: `Some(true)` to open, `Some(false)` to delete. A
+/// replying chat shows an orange spinner (an orange "!" when it waits for you) and can't be
+/// deleted; others show delete on hover.
+fn row(ui: &mut egui::Ui, chat: &ChatSummary, selected: bool, mark: Option<Mark>) -> Option<bool> {
+    let response = widgets::nav_item(ui, None, &title(chat), selected);
+    let side = icons::SMALL + 2.0 * icons::PADDING;
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(
+            response.rect.right() - side / 2.0 - 4.0,
+            response.rect.center().y,
+        ),
+        egui::vec2(side, side),
+    );
+    if let Some(mark) = mark {
+        running_mark(ui, rect, mark);
+        return response.clicked().then_some(true);
+    }
+    if ui.rect_contains_pointer(response.rect) {
+        let delete = icons::square(ui.ctx(), Icon::X, icons::SMALL, theme::muted_color());
+        if icons::overlay(ui, rect, delete)
+            .on_hover_text("delete")
+            .clicked()
+        {
+            return Some(false);
+        }
+    }
+    response.clicked().then_some(true)
+}
+
+fn running_mark(ui: &mut egui::Ui, rect: egui::Rect, mark: Mark) {
+    match mark {
+        Mark::Working => {
+            ui.put(rect, egui::Spinner::new().size(12.0).color(theme::orange()))
+                .on_hover_text("replying");
+        }
+        Mark::NeedsYou => {
+            let text = RichText::new("!").color(theme::orange()).strong();
+            ui.put(rect, egui::Label::new(text))
+                .on_hover_text("needs you: an approval or a plan to review");
+        }
+    }
 }
 
 fn title(chat: &ChatSummary) -> String {
@@ -193,8 +243,26 @@ mod tests {
             error: None,
         };
         let widths = panel_widths(30, |ui| {
-            recent.show(ui, true);
+            recent.show(ui, &[]);
         });
         assert!(widths[29] <= 330.0, "panel grew: {widths:?}");
+    }
+
+    #[test]
+    fn a_chat_waiting_for_you_shows_an_orange_mark() {
+        let chat = |name: &str| ChatSummary {
+            path: PathBuf::from(name),
+            title: name.into(),
+            updated_at: 0,
+        };
+        let mut recent = Recent {
+            list: vec![chat("waiting"), chat("idle")],
+            ..Recent::empty("chat")
+        };
+        let marks = [(PathBuf::from("waiting"), Mark::NeedsYou)];
+        let painted = crate::ui::sidebar::tests::painted_text(|ui| {
+            recent.show(ui, &marks);
+        });
+        assert!(painted.contains('!'), "{painted}");
     }
 }

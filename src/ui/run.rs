@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use super::chat_view::Approval;
 use super::run_log::{RunLog, SavedRun};
+use super::status::{Flags, Signal, Tracker};
+use super::status_view;
 use crate::agent::{AgentEvent, Place, Session, StepOutcome, StepRequest, Task};
 use crate::code::Approvals;
 use crate::config::Settings;
@@ -82,6 +84,8 @@ pub struct Run {
     session: Option<Session>,
     /// The project folder of the tab the run belongs to; None outside a project.
     pub project: Option<std::path::PathBuf>,
+    /// What the agent is doing, for the Status tab.
+    tracker: Tracker,
 }
 
 /// Follow-up rounds that run on their own before the run pauses for the user.
@@ -446,8 +450,70 @@ impl Run {
         self.log_error = log.save(self).err().map(|e| format!("{e:#}"));
     }
 
+    fn track(&mut self, event: &AgentEvent) {
+        let signal = match event {
+            AgentEvent::Text(_) => Signal::Text,
+            AgentEvent::Thinking(_) => Signal::Thinking,
+            AgentEvent::ToolCall { name, arguments } => Signal::ToolCall { name, arguments },
+            AgentEvent::ToolResult { name, output } => Signal::ToolResult { name, output },
+            AgentEvent::SubAgentReply(text) => Signal::SubAgentReply(text),
+            AgentEvent::Error(text) => Signal::Error(text),
+            AgentEvent::StepFinished { index, outcome } => {
+                self.tracker.finished();
+                let (done, _) = outcome.summary();
+                let state = if done { "done" } else { "not done" };
+                Signal::Note(format!("step {} {state}", index + 1))
+            }
+            AgentEvent::GoalChecked(verdict) => {
+                self.tracker.finished();
+                let state = if verdict.reached {
+                    "reached"
+                } else {
+                    "not reached"
+                };
+                Signal::Note(format!("goal {state}"))
+            }
+            AgentEvent::Options(options) => {
+                self.tracker.finished();
+                Signal::Note(format!("{} plan options proposed", options.len()))
+            }
+            _ => return,
+        };
+        self.tracker.observe(signal);
+    }
+
+    /// The Status tab for this run.
+    pub fn show_status(&mut self, ui: &mut egui::Ui) {
+        let flags = self.status_flags();
+        let usage = self.usage();
+        status_view::show(ui, &mut self.tracker, &flags, &usage);
+    }
+
+    /// The Status tab's dot: working, and whether an error came since it was last open.
+    pub fn status_badge(&self) -> (bool, bool) {
+        (self.is_busy(), self.tracker.unseen_error)
+    }
+
+    fn status_flags(&self) -> Flags {
+        let waiting = match self.phase {
+            _ if self.pending.is_some() => Some("your approval"),
+            Phase::Asking => Some("your answers"),
+            Phase::Choosing => Some("you to pick a plan"),
+            Phase::Editing => Some("you to approve the plan"),
+            _ => None,
+        };
+        Flags {
+            busy: self.is_busy(),
+            paused: self.paused,
+            waiting,
+            checking: self.checking || self.phase == Phase::Checking,
+        }
+    }
+
     fn handle(&mut self, event: AgentEvent) {
+        self.track(&event);
         let entry = match event {
+            AgentEvent::SubAgentReply(_) => return,
             AgentEvent::Options(options) => {
                 self.options = options;
                 self.phase = Phase::Choosing;

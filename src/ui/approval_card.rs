@@ -13,14 +13,14 @@ const MAX_HEIGHT: f32 = 240.0;
 pub fn show(ui: &mut egui::Ui, approval: &Approval) -> Option<bool> {
     egui::Frame::none()
         .fill(theme::surface())
-        .stroke(theme::hairline(theme::yellow()))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(Margin::same(10.0))
+        .stroke(theme::hairline(theme::border_strong()))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::same(12.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let title = format!("allow {}?", action(&approval.name));
-                ui.label(RichText::new(title).color(theme::yellow()).strong());
+                let title = format!("Allow {}?", action(&approval.name));
+                ui.label(RichText::new(title).color(theme::text()).strong());
                 if let Some(risk) = approval.risk {
                     risk_badge(ui, risk);
                 }
@@ -40,6 +40,7 @@ pub fn show(ui: &mut egui::Ui, approval: &Approval) -> Option<bool> {
 
 fn arguments(ui: &mut egui::Ui, raw: &str) {
     egui::ScrollArea::vertical()
+        .id_salt("approval_arguments")
         .drag_to_scroll(false)
         .max_height(MAX_HEIGHT)
         .show(ui, |ui| {
@@ -50,12 +51,15 @@ fn arguments(ui: &mut egui::Ui, raw: &str) {
         });
 }
 
+/// Approve and deny on the right.
 fn buttons(ui: &mut egui::Ui) -> Option<bool> {
-    ui.horizontal(|ui| {
-        if ui.add(theme::primary_button("approve")).clicked() {
+    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(row, layout, |ui| {
+        if ui.add(theme::primary_button("Approve")).clicked() {
             return Some(true);
         }
-        ui.button("deny").clicked().then_some(false)
+        ui.button("Deny").clicked().then_some(false)
     })
     .inner
 }
@@ -73,8 +77,8 @@ fn risk_badge(ui: &mut egui::Ui, risk: Risk) {
         .strong();
     egui::Frame::none()
         .stroke(theme::hairline(color))
-        .rounding(Rounding::same(4.0))
-        .inner_margin(Margin::symmetric(6.0, 1.0))
+        .rounding(Rounding::same(999.0))
+        .inner_margin(Margin::symmetric(8.0, 1.0))
         .show(ui, |ui| ui.label(text));
 }
 
@@ -126,5 +130,26 @@ mod tests {
     fn long_values_are_cut() {
         let text = "x".repeat(MAX_VALUE + 10);
         assert!(shorten(&text).ends_with("[... 10 more bytes]"));
+    }
+
+    /// The todo list above the card made egui paint "Second use of ScrollArea ID".
+    #[test]
+    fn the_card_under_the_todo_list_has_no_id_clash() {
+        use crate::code::todo::{Status, Todo};
+        let todos = [Todo {
+            content: "run the tests".into(),
+            status: Status::InProgress,
+        }];
+        let approval = Approval::new(
+            "run_command".into(),
+            r#"{"command":"cargo test","risk":"low"}"#.into(),
+            None,
+            None,
+        );
+        let painted = crate::ui::sidebar::tests::painted_text(|ui| {
+            crate::ui::todo_list::show(ui, &todos);
+            show(ui, &approval);
+        });
+        assert!(!painted.contains("Second use"), "{painted}");
     }
 }

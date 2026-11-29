@@ -2,7 +2,7 @@
 //! hover to close (not the general tab), + to open a folder as a new tab. A yellow dot marks
 //! tabs that are working.
 
-use eframe::egui::{self, Key, RichText, Rounding, Sense};
+use eframe::egui::{self, Key, RichText, Sense};
 
 use super::icons::{self, Icon};
 use crate::theme;
@@ -39,13 +39,14 @@ impl TabBar {
         &mut self,
         ui: &mut egui::Ui,
         tabs: &[TabInfo],
-        active: usize,
+        active: Option<usize>,
     ) -> Option<TabAction> {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mut action = None;
             for (index, tab) in tabs.iter().enumerate() {
-                let tab_action = ui.push_id(index, |ui| self.tab(ui, index, tab, index == active));
+                let tab_action =
+                    ui.push_id(index, |ui| self.tab(ui, index, tab, active == Some(index)));
                 action = action.or(tab_action.inner);
             }
             let add = icons::button(ui, Icon::Plus, icons::SMALL, theme::text());
@@ -64,20 +65,26 @@ impl TabBar {
         tab: &TabInfo,
         active: bool,
     ) -> Option<TabAction> {
-        let (fill, stroke) = if active {
-            (theme::bg(), theme::accent())
-        } else {
-            (egui::Color32::TRANSPARENT, theme::border())
-        };
-        egui::Frame::none()
-            .fill(fill)
-            .stroke(theme::hairline(stroke))
-            .rounding(Rounding::same(6.0))
-            .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| self.tab_contents(ui, index, tab)).inner
+        let shown = egui::Frame::none()
+            .inner_margin(egui::Margin {
+                left: 10.0,
+                right: 6.0,
+                top: 4.0,
+                bottom: 8.0,
             })
-            .inner
+            .show(ui, |ui| {
+                ui.horizontal(|ui| self.tab_contents(ui, index, tab, active))
+                    .inner
+            });
+        if active {
+            let rect = shown.response.rect;
+            let line = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - 2.0),
+                rect.right_bottom(),
+            );
+            ui.painter().rect_filled(line, 1.0, theme::accent());
+        }
+        shown.inner
     }
 
     fn tab_contents(
@@ -85,11 +92,17 @@ impl TabBar {
         ui: &mut egui::Ui,
         index: usize,
         tab: &TabInfo,
+        active: bool,
     ) -> Option<TabAction> {
         if let Some(done) = self.rename_box(ui, index) {
             return done;
         }
-        let title = RichText::new(&tab.title).color(theme::text());
+        let color = if active {
+            theme::text()
+        } else {
+            theme::muted_color()
+        };
+        let title = RichText::new(&tab.title).color(color);
         let label = ui
             .add(egui::Label::new(title).truncate().sense(Sense::click()))
             .on_hover_text("click to open · double-click to rename");
@@ -177,7 +190,7 @@ mod tests {
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     width = ui
-                        .horizontal(|ui| bar.show(ui, &tabs, 0))
+                        .horizontal(|ui| bar.show(ui, &tabs, Some(0)))
                         .response
                         .rect
                         .width();

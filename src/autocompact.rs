@@ -17,11 +17,29 @@ const TRIGGER_PERCENT: usize = 80;
 const KEEP_RECENT: usize = 6;
 const CHARS_PER_TOKEN: usize = 4;
 const MESSAGE_CHARS: usize = 1500;
+/// Tool results shorter than this are not worth clearing.
+const CLEAR_MIN_CHARS: usize = 500;
+pub const CLEARED: &str = "[Old tool result cleared to save context. Call the tool again if \
+you need it.]";
 const SUMMARY_START: &str = "Summary of the earlier conversation (compacted to fit the context; \nsearch_history and read_history get back details it leaves out):";
-const SUMMARY_PROMPT: &str = "Summarize the conversation below so an assistant can continue \
-it without the original. Keep the user's goals and requests, decisions made, files and paths \
-touched, commands run and what they showed, open problems, and what was being done last. Plain \
-text.";
+const SUMMARY_PROMPT: &str = "Write a detailed summary of the conversation below, paying close \
+attention to the user's explicit requests and the assistant's previous actions. It replaces the \
+conversation, so it must keep the technical details, code patterns and decisions needed to carry \
+on without redoing work. Go through the conversation in order, give special weight to what the \
+user corrected or asked to do differently, and check the summary is accurate and complete. Use \
+these sections, in order, as plain text:\n\
+1. Primary request and intent: everything the user explicitly asked for, in detail.\n\
+2. Key technical concepts: technologies, frameworks and ideas discussed.\n\
+3. Files and code: files read, changed or created (with paths), why each matters, and short \
+snippets for the most recent work.\n\
+4. Errors and fixes: each error and how it was fixed, including the user's feedback.\n\
+5. Problem solving: problems solved and any troubleshooting still going on.\n\
+6. All user messages: every message from the user (not tool results), briefly; keep \
+constraints and safety instructions word for word.\n\
+7. Pending tasks: what the user asked for that is not done yet.\n\
+8. Current work: exactly what was being done just before this summary, with file names.\n\
+9. Next step: the next step in line with the user's latest request, if any. Don't add \
+unrelated or already finished work.";
 /// Rough words per 100 tokens, for asking the summary to fit the size set in settings.
 const WORDS_PER_100_TOKENS: usize = 75;
 
@@ -99,6 +117,19 @@ impl Gauge {
 
 fn estimate(messages: &[Message]) -> usize {
     compact::size(messages) / CHARS_PER_TOKEN
+}
+
+/// Clears long tool results in `messages[range]`; returns their call ids.
+pub fn clear_old_results(messages: &mut [Message], range: Range<usize>) -> Vec<String> {
+    let mut cleared = Vec::new();
+    for message in &mut messages[range] {
+        let long = message.content.chars().count() >= CLEAR_MIN_CHARS;
+        if message.role == "tool" && long {
+            message.content = CLEARED.to_string();
+            cleared.extend(message.tool_call_id.clone());
+        }
+    }
+    cleared
 }
 
 /// Where the kept part starts: a few messages from the end, never on a tool result.
@@ -211,6 +242,27 @@ fn tail(text: &str, budget: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Old tool results stayed at full size until a full summary replaced everything.
+    #[test]
+    fn long_old_tool_results_are_cleared_and_recent_ones_kept() {
+        let long = "x".repeat(2000);
+        let mut messages = vec![
+            Message::system("s"),
+            Message::tool("old", long.clone()),
+            Message::tool("short", "ok".into()),
+            Message::tool("recent", long.clone()),
+        ];
+        let cleared = clear_old_results(&mut messages, 1..3);
+        assert_eq!(cleared, vec!["old".to_string()]);
+        assert!(messages[1].content.starts_with("[Old tool result cleared"));
+        assert_eq!(messages[2].content, "ok");
+        assert_eq!(messages[3].content, long);
+        assert!(
+            clear_old_results(&mut messages, 1..3).is_empty(),
+            "already cleared"
+        );
+    }
 
     fn conversation(roles: &[&str]) -> Vec<Message> {
         roles

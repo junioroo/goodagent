@@ -1,1 +1,25 @@
+# Build output
 /target
+/dist
+*.pdb
+
+# Local Claude Code settings
+.claude/settings.local.json
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs, temp files and local secrets
+*.log
+*.tmp
+.env
+.env.*

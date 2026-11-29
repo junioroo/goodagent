@@ -40,9 +40,11 @@ A small standalone desktop agent written in Rust (egui).
   thread is saved on the step in the run file (`chat (n)` shows on steps that have one).
 - **Memory**: short learnings (e.g. "site X needs login; the Y tool handles it"), 300
   characters each, in `%APPDATA%\goodagent\memory.json`, in two scopes:
-  - **global**: added to every system prompt and the planner; the newest 50 are kept.
+  - **global**: added to every system prompt and the planner; the newest 50 are kept and the
+    newest 20 are sent.
   - **project**: tied to a project tab's folder (its full path) and added, after the global
-    ones, to chat, code and agent runs in that tab; the newest 30 per folder are kept. The
+    ones, to chat, code and agent runs in that tab; the newest 30 per folder are kept and the
+    newest 15 are sent. The
     general tab and step chat use global only.
 
   The model saves them with the built-in `remember` tool (`scope`: `global`, the default, or
@@ -62,10 +64,17 @@ A small standalone desktop agent written in Rust (egui).
   working in the background, with a yellow dot by the name while one is busy. The open tabs,
   their names and the tab shown are saved in settings; code mode's single folder from before
   becomes the first project tab.
-- **Modes**: the icon switch at the top of the sidebar picks chat (speech bubble icon), agent (lightning) or code (brackets);
-  the current mode's name shows on its left. History, memory and settings are in the gear menu at
-  the top right; `back` returns.
-- **Thinking**: the `thinking` picker next to the model sets auto / off / low / medium / high for
+- **Layout**: the left sidebar has the app name, `New chat` (`New run` in agent mode; off while
+  a run works), then Chat, Agent and Code, then the mode's own lists (plan, project, recents),
+  and History, Memory and Settings at the bottom. The top bar holds the project tabs (the shown
+  one underlined), the model, the context meter and the right sidebar toggle. Colours are warm
+  neutrals with one orange accent, in dark and light.
+- **Settings**: a page of its own with `Back to app`, a search box and the sections (Model,
+  Appearance, Agent, Context, MCP servers) on the left. Typing in the search box lists every
+  setting whose name or hint has all the words, under its section's name.
+- **Input box**: the message on top; under it the `thinking`, `approvals` (agent and code) and
+  `autocompact` pills, pause and stop while something runs, and the round send button.
+- **Thinking**: the `thinking` pill under the input box sets auto / off / low / medium / high for
   every request in all modes, including running ones, and is saved. Off sends
   `chat_template_kwargs: {enable_thinking: false}`; a level sends `enable_thinking: true` plus
   `reasoning_effort`; auto sends neither and leaves it to the server.
@@ -104,6 +113,10 @@ A small standalone desktop agent written in Rust (egui).
   or step-chat reply that hits it stops with a `continue` chip that lets the model keep going
   in the same reply. An agent step that hits it waits (no automatic retry) with `continue`,
   which lets the model keep working on the step where it stopped, next to `retry` and `skip`.
+- **Clearing old tool results**: in chat and code, when the conversation reaches the
+  autocompact size, long tool results (500+ characters) older than the last few messages are
+  first replaced with a short note that the model can call the tool again. This is saved with
+  the chat. Only if the conversation is still too big does the summary below run.
 - **Autocompact**: when a conversation in chat, code, step chat, an agent step or a sub-agent
   reaches 30000 tokens (`Summarize every`, 0 turns it off) or 80% of the context size (64000
   tokens by default), whichever comes first, one extra request summarizes the older messages
@@ -128,14 +141,18 @@ A small standalone desktop agent written in Rust (egui).
   each turn one extra request rewrites the goal and a short status (done, left, blocking) from
   your latest message and the reply. Both hold facts only: the goal is what you asked for, in
   your words where possible, and the status is what was done or not, with no judgments,
-  advice or suggestions. The goal and status go into the system prompt of every
-  request, so a summary never replaces them, and they are saved with the chat. The `goal`
+  advice or suggestions. The goal and status are sent with every request, in a
+  `<system-reminder>` block on your latest message (left out while the goal is still just your
+  first message), so a summary never replaces them, and they are saved with the chat. The `goal`
   section of the right sidebar shows them; the pencil edits both, and the next request uses
   your version. Each update shows in `checks` as `goal update`. Agent runs keep their task and
   plan status in every step request instead; a sub-agent keeps its task.
-- **Latest plan**: in code mode the latest approved plan, with each step marked done or not,
-  goes into the system prompt of every request, so a summary never loses it (a reopened chat
-  hands its plan back). Agent runs do the same with the run's plan and step results.
+- **Latest plan**: in code mode the approved plan's title and description and the todo list go
+  into the same reminder block on every request, so a summary never loses them (a reopened chat
+  hands them back); they stop being sent once every todo item is done. The plan-first
+  instructions are sent there too while no plan is approved, and are not saved into your
+  message. The system prompt stays the same between requests, so a local server can reuse its
+  cache. Agent runs do the same with the run's plan and step results.
 - **Appearance** (settings): theme dark, light or follow the system (switches along with
   Windows' light/dark setting), and font: system (the OS UI font, Segoe UI on Windows; code
   stays in a monospace font, Cascadia Mono or Consolas) or monospace everywhere. A missing
@@ -164,7 +181,14 @@ A small standalone desktop agent written in Rust (egui).
 - **Right-click in text boxes**: cut, copy, paste and select all (the API key field offers
   only paste and select all). Paste replaces the selection, or goes where the cursor is.
 - **Scrolling**: transcripts follow new text while at the bottom; scrolled up, an arrow at the
-  bottom right jumps back down and follows again.
+  bottom right jumps back down and follows again. Long chats draw only the latest 20 turns;
+  scrolling up onto "N earlier turns" (or clicking it) adds 20 more and keeps your place.
+  Turns and messages out of view are skipped while drawing, so long chats stay fast.
+- **Chats keep running**: in Chat and Code, `New chat` or opening another chat from recents
+  leaves a replying chat running in the background (code chats keep their own change log). In
+  recents a replying chat shows an orange spinner, or an orange `!` while it waits for an
+  approval or a plan review; it can't be deleted while it runs. Clicking it brings it back on
+  screen as it is. It is saved as it goes and leaves the background once its reply ends.
 - **Sticky section headers**: an open thinking block, tool result, right sidebar section or
   code mode project section that runs past the top of its view keeps its header pinned there
   until the section ends. Click the pinned header to collapse the section and jump back to it.
@@ -181,7 +205,19 @@ A small standalone desktop agent written in Rust (egui).
 - **Hiding the sidebars**: the arrow at the far left of the top bar hides or shows the left
   sidebar (mode switch, plan, chats), the one at the far right the right sidebar. Whether
   each is shown is saved in settings, so it stays that way after a restart.
-- **Right sidebar** (every mode, resizable, sections fold):
+- **Right sidebar** (every mode, resizable, sections fold). A tab row on top: `Details` holds
+  the sections below, `Status` tracks the agent, and in code mode `Changes 3` lists the changed
+  files (see Diffs and rollback).
+  - **Status**: what the agent does now (thinking, writing, running a tool or a sub-agent's
+    tool, waiting for your approval or answers, checking, paused, idle) with how long; counters
+    (model requests, tool calls, errors, compactions, sub-agents); an **agents** list with the
+    main agent and each `task` sub-agent (state, prompt, tool calls, time), where expanding one
+    shows details live: the main agent's requests and latest tool call, or a sub-agent's full
+    prompt, its replies, tool calls and results (first lines) and its final report; and a
+    timeline of the last events (tool results with ok
+    or error and duration, errors, compactions, steps, goal checks). The tab shows a green dot
+    while the agent works and a red one after an error until you open it. It covers this app
+    session only.
   - **goal** (chat and code): the goal and status, with a pencil to edit them.
   - **context**: a bar of the size at the latest request against the context size, with a
     mark where autocompact starts (the `Summarize every` size or 80%; yellow from 70%), an estimate split into system prompt,
@@ -208,6 +244,29 @@ A small standalone desktop agent written in Rust (egui).
   plan tools and `ask_user`) works in a fresh context and only its final report comes back as
   the result. Its tool calls show in the transcript as `task`, an arrow, then the tool name, and its changes follow the
   same approvals and plan rules as the main reply. It is not saved as part of the conversation.
+- **Dictation**: the mic button in the chat, code and agent goal boxes records from the default
+  microphone; holding Ctrl+Space records into the input box that had focus last. While
+  recording, the audio so far is sent about every 2 seconds and the transcript updates in the
+  box after what was already typed; one final pass runs when you stop. Speech runs only on this
+  machine: GoodAgent runs `nvidia/nemotron-3.5-asr-streaming-0.6b` with NVIDIA's
+  NeMo-Speech.cpp. "Install & start" in Settings › Speech installs it when missing (runs
+  NVIDIA's `install.ps1` hidden in PowerShell; Windows only), or install it yourself. On first
+  dictation, or that button, it runs `nemo-speech pull nemotron-3.5`
+  (downloads the ~750 MB model, or checks it), then
+  `nemo-speech serve --asr-model nemotron-3.5 --host 127.0.0.1 --port 8090 --no-ui`, waits for
+  `/ready`, and sends 16 kHz mono WAV to its `/v1/audio/transcriptions`; recording starts right
+  away and the text follows once the server is ready. `Test` in Settings › Speech records until
+  `Stop` and shows what was heard (the server must be ready). Settings › Speech holds the program path
+  (empty looks on PATH, then `%LOCALAPPDATA%\Programs\NeMoSpeech\bin`), the port and the
+  language. Without the program, a mic click shows how to install it and opens Settings ›
+  Speech. The server stops when GoodAgent closes; its state shows in Settings and in the mic
+  tooltip.
+- **Python**: `run_python` runs a short Python 3 script and returns what it prints, in chat,
+  code and agent runs. Every prompt tells the model to use it for all math, even simple
+  arithmetic, and for statistics, percentages, dates and unit conversions. It runs without
+  asking, in a new empty temporary folder that is deleted afterwards, with `python -I` (then
+  `py -3` on Windows, or `python3` then `python` elsewhere) and a 30 second timeout. A
+  script that prints nothing gets a reminder to print the result.
 - **Web**: `web_fetch` downloads an http(s) page or file (30 second timeout, up to 3 MB; HTML
   is converted to text, cut at 20,000 characters). With a SearXNG address in settings,
   `web_search` returns the top 8 results (title, URL, snippet); SearXNG must allow the `json`
@@ -217,10 +276,14 @@ A small standalone desktop agent written in Rust (egui).
   learnings, plus code mode's current one). Adding goes to the scope shown; each entry can move
   to global, or from global to a project folder. `clear all` (asks to confirm) deletes every
   learning of the scope shown.
+- **Code mode environment**: the code prompt ends with the OS, the shell `run_command` uses
+  (`cmd` on Windows, `sh` elsewhere), today's date, and the project's git branch, short status
+  (up to 20 files) and last 5 commits, taken when the chat starts. Code mode leaves out the
+  `strip_html` tool, since HTML tool results are converted anyway.
 - **Code mode**: a chat with built-in `read_file`, `list_dir`, `search`, `write_file`,
   `edit_file` and `run_command` tools limited to the tab's project folder, plus the enabled
   MCP tools. In the general tab, code mode offers "open a folder as a project", which opens a
-  project tab. `read_file` takes `offset` (first line)
+  project tab. `read_file` returns at most 2000 lines per call and takes `offset` (first line)
   and `limit` (line count) to read part of a large file; `glob` finds files by pattern
   (`src/**/*.rs`, case-insensitive, skipping hidden folders, `target` and `node_modules`).
   `write_file` takes `append: true` to add
@@ -234,36 +297,44 @@ A small standalone desktop agent written in Rust (egui).
   command shows an approve/deny card first. Commands time out after 120 seconds. With
   "plan before changes" on (the default), the model must call `propose_plan` before any change;
   the plan card shows in the chat where it was proposed, to edit, add step notes, approve or
-  reject, and steps tick off via `step_done`. While the card waits, a message sent from the box
+  reject. Once approved, its steps become the model's todo list. While the card waits, a message sent from the box
   is a question or change request about the plan: the model answers and proposes the plan again
   (revised if needed). It can only read files until a plan is approved. The plan has a title and
   a description (the approach and the instructions for every step), both editable on the card
   and pinned with the steps once approved. Each step must name its
   files and functions, the exact change, how to verify it and when it is done. The left sidebar
-  also shows the plan with its progress and each step's status (pending, in progress, done).
+  also shows the approved plan.
+- **Todo list** (code mode): the model keeps a task list with `todo_write` for work of 3 or more
+  steps; an approved plan starts it with its steps. It shows above the input box while items are
+  open (pending, in progress, done), is sent with every request and is saved with the chat.
   - **Risk**: every `run_command` carries a risk (none / low / medium / high). The model sets it
     and the app raises it from the command's words (e.g. `rm`, `del`, `git push`, `..` paths are
     high; installs, commits, `>` redirects are medium); a missing risk counts as medium.
   - **Background commands**: `run_command` with `background: true` (for dev servers and
     watchers) needs the same approval, returns an id at once and has no time limit.
     `command_output` returns the output printed since the last check and whether it still
-    runs; `stop_command` kills it and the programs it started. `n running` in the top bar
+    runs; `stop_command` kills it and the programs it started. `n running` at the bottom of the left sidebar
     lists them, each with `stop`. They are stopped when their chat or run is closed or
     replaced, and when the app exits.
-  - **manual / auto / vibe** (sidebar, saved): manual asks for every change; auto runs file
+  - **manual / auto / vibe** (the `approvals` pill under the input box, saved): manual asks for every change; auto runs file
     writes and edits plus risk-none commands without asking and asks for the rest; vibe runs
     every change and command, risky ones included, and approves each proposed plan as it is (the
     plan card still shows and ticks off steps). Changes are still listed and can be rolled back.
-    In code mode the same choice is also in the top bar (`approvals:`, left of `thinking`).
   - **Diffs and rollback**: write/edit approvals show a unified diff (old/new line numbers, +/-
-    gutter). Every file change is kept as a snapshot and listed under "changed files" with
+    gutter). Every file change is kept as a snapshot and listed under "changed files" in the right sidebar's Changes tab with
     `+/-` counts, `diff` (opens a popup with the full diff), `rollback` per
     file and `rollback all` (a new file is deleted). The most recently changed files come first,
     20 per page; `< newer` and `older >` move between pages (`1-20 of 312`). If a file changed since, rollback warns and
     offers "restore anyway". The model is told about rollbacks with your next message. Changes
     made by `run_command` are not tracked. The list and the approved plan are saved with the
     chat, so they come back when you reopen it.
-- **Settings**: OpenAI-compatible endpoint (base URL, API key, model, temperature), number of plan
+- **Providers**: any number of OpenAI-compatible servers (name, base URL, API key, model,
+  temperature), each a card in Settings › Providers with `Use`, `Remove`, `Fetch` and `Pick`;
+  one is active and every request goes to it. The model chip in the top bar opens a menu to
+  switch the provider, or the model once its list was fetched, and to manage them. Open chats
+  move to the new provider with their next message. A settings file from before keeps its one
+  provider.
+- **Settings**: providers, number of plan
   options, max tool turns per step, autocompact and context size, SearXNG URL, system prompt, and stdio MCP servers (command, args, env,
   enable/test).
 
@@ -312,3 +383,16 @@ cargo watch -w src -w assets -x run
 
 Each change restarts the window, so the current chat/run on screen is lost (settings and run files
 on disk are kept).
+
+## Release
+
+```powershell
+./scripts/release.ps1 patch    # or minor, major, or an exact version like 0.2.0
+```
+
+The script stops unless the working tree is clean, you are on the main branch (the remote's
+default, else `main`, else `master`) and an `origin` remote exists. It bumps the version in
+`Cargo.toml`, updates `Cargo.lock`, runs `cargo fmt --check`, clippy and the tests (and undoes the
+version change if any fail), then asks before it commits `Release vX.Y.Z`, tags `vX.Y.Z` and pushes
+both. The tag starts `.github/workflows/release.yml`, which checks the code again, builds Windows,
+macOS (Apple Silicon and Intel) and Linux archives and publishes them as a GitHub Release.

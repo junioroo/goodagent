@@ -53,6 +53,11 @@ pub fn note(goal: &Goal) -> String {
     )
 }
 
+/// True while the goal is still the untouched first message, so sending it adds nothing.
+pub fn repeats_message(goal: &Goal, message: &str) -> bool {
+    *goal == Goal::first(message)
+}
+
 pub fn read(shared: &Shared) -> Option<Goal> {
     shared.lock().ok().and_then(|goal| goal.clone())
 }
@@ -149,6 +154,18 @@ mod tests {
         assert_eq!(first.text, "fix the login bug");
         assert_eq!(first.status, FIRST_STATUS);
         assert!(Goal::first(&"x".repeat(5000)).text.len() < 1100);
+    }
+
+    /// The untouched first goal only repeated the first message in every request.
+    #[test]
+    fn the_untouched_first_goal_repeats_the_first_message() {
+        assert!(repeats_message(&Goal::first(" fix it "), "fix it"));
+        assert!(!repeats_message(&goal(), "build a parser"));
+        let edited = Goal {
+            text: "fix it fast".into(),
+            ..Goal::first("fix it")
+        };
+        assert!(!repeats_message(&edited, "fix it"));
     }
 
     #[test]

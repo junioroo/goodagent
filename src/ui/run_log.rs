@@ -183,7 +183,11 @@ pub fn load(path: &Path) -> Result<SavedRun> {
 
 /// Saved runs, newest first. Files that can't be read are skipped.
 pub fn list() -> Vec<RunSummary> {
-    let Ok(dir) = fs::read_dir(runs_dir()) else {
+    list_in(&runs_dir())
+}
+
+fn list_in(dir: &Path) -> Vec<RunSummary> {
+    let Ok(dir) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut runs: Vec<RunSummary> = dir
@@ -195,8 +199,24 @@ pub fn list() -> Vec<RunSummary> {
     runs
 }
 
+/// The fields the history list shows; transcripts and step results are skipped, not kept.
+#[derive(Deserialize)]
+struct RunHeader {
+    goal: String,
+    started_at: u64,
+    phase: Phase,
+    #[serde(default)]
+    steps: Vec<StepHeader>,
+}
+
+#[derive(Deserialize)]
+struct StepHeader {
+    status: StepStatus,
+}
+
 fn summarize(path: PathBuf) -> Result<RunSummary> {
-    let saved = load(&path)?;
+    let file = std::io::BufReader::new(fs::File::open(&path)?);
+    let saved: RunHeader = serde_json::from_reader(file).context("run file is not valid")?;
     let done = saved
         .steps
         .iter()
@@ -265,6 +285,26 @@ fn slug(goal: &str) -> String {
 mod tests {
     use super::*;
     use crate::plan::{Plan, PlanOption};
+
+    /// The history page parsed every run in full (transcripts, step results) to list them.
+    #[test]
+    fn listing_reads_only_the_summary_fields() {
+        let dir = std::env::temp_dir().join("goodagent_run_header_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let raw = r#"{"goal":"g","started_at":7,"phase":"running","steps":[{"status":"done","text":1},{"status":"pending"}],"transcript":"not loaded"}"#;
+        fs::write(dir.join("1.json"), raw).unwrap();
+        let runs = list_in(&dir);
+        assert_eq!(
+            runs.len(),
+            1,
+            "transcripts and step texts are not parsed for the list"
+        );
+        assert_eq!(
+            (runs[0].goal.as_str(), runs[0].done, runs[0].total),
+            ("g", 1, 2)
+        );
+    }
 
     fn sample_run() -> Run {
         let option = PlanOption {

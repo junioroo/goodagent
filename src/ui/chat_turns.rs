@@ -28,21 +28,80 @@ pub struct Inline<'a> {
     pub draw: &'a mut dyn FnMut(&mut egui::Ui),
 }
 
-/// Draws the turns of the shown branch with their edit, retry and branch controls.
+/// Draws the latest `shown` turns of the shown branch (at least `PAGE`) with their edit, retry
+/// and branch controls; scrolling up to the top shows `PAGE` more.
 pub fn show(
     ui: &mut egui::Ui,
     tree: &ChatTree,
     busy: bool,
     editing: &mut Option<(usize, String)>,
     mut inline: Option<Inline>,
+    shown: &mut usize,
 ) -> Option<TurnAction> {
+    let path = tree.path();
+    let start = first_shown(path.len(), *shown);
+    let anchor_key = ui.id().with("earlier_anchor");
+    let top = ui.cursor().top();
+    if start > 0 && earlier(ui, start) {
+        *shown = path.len() - start + PAGE;
+        ui.data_mut(|d| d.insert_temp(anchor_key, path[start]));
+    }
+    let anchor = ui.data(|d| d.get_temp::<usize>(anchor_key));
     let mut action = None;
-    for id in tree.path() {
+    for &id in &path[start..] {
+        if anchor == Some(id) {
+            keep_place(ui, top);
+            ui.data_mut(|d| d.remove::<usize>(anchor_key));
+        }
         let here = inline.take_if(|i| i.turn == id);
-        let turn = ui.push_id(("turn", id), |ui| turn(ui, tree, id, busy, editing, here));
+        let turn = ui.push_id(("turn", id), |ui| {
+            let mut action = None;
+            // An open edit box or the inline plan must draw; they hold input.
+            let culled = here.is_none() && editing.as_ref().is_none_or(|(e, _)| *e != id);
+            let draw = |ui: &mut egui::Ui| action = turn(ui, tree, id, busy, editing, here);
+            if culled {
+                transcript::culled(ui, draw);
+            } else {
+                draw(ui);
+            }
+            action
+        });
         action = action.or(turn.inner);
     }
     action
+}
+
+/// Turns drawn at first, and added each time the user scrolls up to the top.
+pub const PAGE: usize = 20;
+
+/// The index in the branch of the first turn drawn.
+fn first_shown(turns: usize, shown: usize) -> usize {
+    turns.saturating_sub(shown.max(PAGE))
+}
+
+/// "N earlier turns" at the top; true when the user scrolls up onto it or clicks it.
+fn earlier(ui: &mut egui::Ui, hidden: usize) -> bool {
+    let text = format!("{hidden} earlier turns · scroll up or click to show more");
+    let label = egui::Label::new(theme::muted(text).small()).sense(egui::Sense::click());
+    let response = ui.vertical_centered(|ui| ui.add(label)).inner;
+    ui.add_space(8.0);
+    let scrolling_up = ui.input(|i| i.smooth_scroll_delta.y > 0.0);
+    wants_more(
+        response.clicked(),
+        ui.is_rect_visible(response.rect),
+        scrolling_up,
+    )
+}
+
+/// Only the user's own scrolling loads more, so opening a chat doesn't load it all.
+fn wants_more(clicked: bool, visible: bool, scrolling_up: bool) -> bool {
+    clicked || (visible && scrolling_up)
+}
+
+/// The turns just added pushed the old first turn down; scroll by as much so the view stays put.
+fn keep_place(ui: &mut egui::Ui, top: f32) {
+    let added = ui.cursor().top() - top;
+    ui.scroll_with_delta(egui::vec2(0.0, -added));
 }
 
 /// One turn: the message (or its edit box), the reply, then retry. Edit and retry show on hover.
@@ -223,6 +282,21 @@ fn area_since(ui: &egui::Ui, top: f32) -> egui::Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_latest_turns_draw_until_the_user_scrolls_up() {
+        assert_eq!(first_shown(5, 0), 0, "short chats show everything");
+        assert_eq!(first_shown(50, 0), 30, "the last 20 of 50");
+        assert_eq!(first_shown(50, 40), 10);
+        assert_eq!(first_shown(50, 90), 0);
+        assert!(
+            !wants_more(false, true, false),
+            "opening at the top loads nothing"
+        );
+        assert!(wants_more(false, true, true), "scrolling up onto it");
+        assert!(!wants_more(false, false, true), "scrolling elsewhere");
+        assert!(wants_more(true, true, false), "a click");
+    }
 
     #[test]
     fn edit_shows_over_the_message_and_retry_over_the_reply() {

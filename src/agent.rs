@@ -34,6 +34,8 @@ use crate::usage::{CheckKind, Meter, Usage};
 
 pub enum AgentEvent {
     Info(String),
+    /// A reply a sub-agent wrote between its tool calls.
+    SubAgentReply(String),
     /// A streamed piece of a step's reply.
     Text(String),
     Thinking(String),
@@ -81,7 +83,7 @@ pub enum StepOutcome {
 
 impl StepOutcome {
     /// Whether the step counts as done, and a short description, for the checks list.
-    fn summary(&self) -> (bool, String) {
+    pub fn summary(&self) -> (bool, String) {
         match self {
             Self::Done(reason) => (true, format!("done: {reason}")),
             Self::Failed(reason) => (false, format!("failed: {reason}")),
@@ -315,7 +317,7 @@ fn worker(
         meter,
         project,
     } = inbox;
-    let llm = match LlmClient::new(&settings.provider) {
+    let llm = match LlmClient::new(settings.provider()) {
         Ok(llm) => llm,
         Err(err) => return out.emit(AgentEvent::Error(format!("{err:#}"))),
     };
@@ -326,7 +328,12 @@ fn worker(
         toolbox.count()
     )));
     let resuming = history.is_some();
-    let system_prompt = format!("{}\n\n{}", settings.system_prompt, code.note());
+    let system_prompt = format!(
+        "{}\n\n{}\n\n{}",
+        settings.system_prompt,
+        prompts::USE_PYTHON,
+        code.note()
+    );
     let system = Message::system(&memory::with_learnings(&system_prompt, project.as_deref()));
     let mut messages = history
         .filter(|h| !h.is_empty())
@@ -790,6 +797,7 @@ impl Agent {
 
     /// Streams the next reply to the UI; stopping the run keeps what came so far.
     fn stream(&self, specs: &[Value]) -> Result<Message> {
+        self.meter.request_sent();
         self.llm.chat_stream(&self.request(), specs, |delta| {
             self.out.emit(match delta {
                 StreamDelta::Text(text) => AgentEvent::Text(text),
@@ -977,6 +985,10 @@ impl subagent::Worker for Agent {
 
     fn warn(&mut self, text: String) {
         self.out.emit(AgentEvent::Error(text));
+    }
+
+    fn replied(&mut self, text: &str) {
+        self.out.emit(AgentEvent::SubAgentReply(text.to_string()));
     }
 }
 

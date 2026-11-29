@@ -4,10 +4,9 @@ use serde_json::{json, Value};
 use crate::plan::heading;
 
 pub const PROPOSE_PLAN: &str = "propose_plan";
-pub const STEP_DONE: &str = "step_done";
 
-/// Added to the user's message while plan-first is on.
-pub const PLAN_FIRST_NOTE: &str = "\n\n[Plan first: read and search the code you need first, \
+/// Sent with the turn's requests while plan-first waits for an approved plan.
+pub const PLAN_FIRST_NOTE: &str = "Plan first: read and search the code you need first, \
 then call propose_plan and wait for approval before changing files or running commands. The plan \
 must be concrete enough to carry out without exploring again. Give it a short title and a \
 description of 2 to 4 sentences: what will be built, the approach, and the instructions that apply \
@@ -16,9 +15,8 @@ to every step (conventions to follow, what not to touch). Each step is one actio
 - Change: what exactly to add, change or remove, not \"improve\" or \"refactor\".\n\
 - Verify: the command or test that shows the step works (build, test name).\n\
 - Done when: what must be true to call it finished, and what it must not touch.\n\
-Only include what the user asked for. If the request is unclear or could be read more than one \
-way, do not propose a plan yet: ask your questions, end your reply, and propose the plan after \
-the answers. Questions that need no changes can be answered directly.]";
+Only include what the user asked for. If the request is unclear, ask before proposing a plan. \
+Questions that need no changes can be answered directly.";
 
 pub const NOT_APPROVED: &str = "Not allowed yet: plan-first is on. Call propose_plan and wait \
 for the user's approval before changing files or running commands.";
@@ -32,14 +30,13 @@ pub struct Proposal {
     pub steps: Vec<String>,
 }
 
-/// The approved plan and which steps are done; sent with every request, so a summary of the
-/// messages that proposed it cannot lose it.
+/// The approved plan; sent with every request, so a summary of the messages that proposed it
+/// cannot lose it. Progress is kept in the todo list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pinned {
     pub title: String,
     pub description: String,
     pub steps: Vec<String>,
-    pub done: Vec<bool>,
 }
 
 impl Pinned {
@@ -47,39 +44,29 @@ impl Pinned {
         Self {
             title: plan.title,
             description: plan.description,
-            done: vec![false; plan.steps.len()],
             steps: plan.steps,
         }
     }
 
-    pub fn mark_done(&mut self, index: usize) {
-        if let Some(done) = self.done.get_mut(index) {
-            *done = true;
+    /// The plan for a request; `with_steps` is false while the todo list holds the steps, and
+    /// then a plan without a title or description has nothing left to send.
+    pub fn note(&self, with_steps: bool) -> Option<String> {
+        let heading = heading(&self.title, &self.description);
+        if !with_steps {
+            return (!heading.is_empty()).then(|| {
+                format!(
+                    "The approved plan (its steps are your todo list):\n{}",
+                    heading.trim_end()
+                )
+            });
         }
-    }
-
-    pub fn next_open(&self) -> Option<usize> {
-        self.done.iter().position(|done| !done)
-    }
-
-    pub fn note(&self) -> String {
         let steps: String = self
             .steps
             .iter()
             .enumerate()
-            .map(|(i, step)| {
-                let mark = if self.done.get(i) == Some(&true) {
-                    "[done]"
-                } else {
-                    "[ ]"
-                };
-                format!("\n{}. {mark} {step}", i + 1)
-            })
+            .map(|(i, step)| format!("\n{}. {step}", i + 1))
             .collect();
-        format!(
-            "The latest approved plan (call step_done after finishing each step):\n{}Steps:{steps}",
-            heading(&self.title, &self.description)
-        )
+        Some(format!("The approved plan:\n{heading}Steps:{steps}"))
     }
 }
 
@@ -88,8 +75,8 @@ const CONTINUE_START: &str = "[The approved plan is not finished.]";
 /// Sent when the model ends a reply while a step of the approved plan is still open.
 pub fn continue_note(index: usize, step: &str) -> String {
     format!(
-        "{CONTINUE_START} Carry on with step {}: {step}\nCall step_done when it is finished. If \
-it cannot be done, say why and stop.",
+        "{CONTINUE_START} Carry on with step {}: {step}\nMark it completed with todo_write when it is \
+finished. If it cannot be done, say why and stop.",
         index + 1
     )
 }
@@ -116,7 +103,8 @@ pub struct Review {
 pub fn approved_reply(review: &Review) -> String {
     format!(
         "The user approved this plan:\n{}\nCarry it out in order, following the description \
-         and their notes. Call step_done with the step number after finishing each step.",
+         and their notes. Its steps are now your todo list: mark each one in_progress before \
+         starting it and completed with todo_write right after finishing it.",
         numbered(review)
     )
 }
@@ -195,26 +183,13 @@ pub fn steps(arguments: &Value) -> Result<Vec<String>> {
     Ok(steps)
 }
 
-/// The 0-based index of a `step_done` call's 1-based `step`.
-pub fn step_index(arguments: &Value) -> Result<usize> {
-    let number = arguments["step"].as_u64().or_else(|| {
-        arguments["step"]
-            .as_str()
-            .and_then(|s| s.trim().parse().ok())
-    });
-    match number {
-        Some(n) if n >= 1 => Ok(n as usize - 1),
-        _ => bail!("step must be a step number starting at 1"),
-    }
-}
-
 pub fn specs() -> Vec<Value> {
     vec![
         json!({
             "type": "function",
             "function": {
                 "name": PROPOSE_PLAN,
-                "description": "Show the user the plan of the code changes, one action per step, and wait for approval. Each step names its files and functions, the exact change, how to verify it and when it is done, e.g. \"src/auth.rs login(): return Err(Locked) after 5 failed tries. Verify: cargo test login_locks. Done when the test passes; don't touch signup.\" The reply says whether it was approved and gives the final steps (the user may edit them).",
+                "description": "Use this once planning is done and you need the user's approval before changing code. Only for tasks that need code changes, not for research, searching or reading. Before calling it, explore the code, reuse existing functions and patterns, and resolve open questions by asking the user; don't ask \"is this plan okay?\", that is what this tool does. Include only the recommended approach, concise enough to scan and detailed enough to carry out. The description starts with the context: why the change is needed and the intended outcome. One action per step; each step names its files and functions, the exact change, how to verify it and when it is done, e.g. \"src/auth.rs login(): return Err(Locked) after 5 failed tries. Verify: cargo test login_locks. Done when the test passes; don't touch signup.\" Plan only what was asked, and make the last step run the checks or tests that show the whole change works. The reply says whether it was approved and gives the final steps (the user may edit them).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -226,18 +201,7 @@ pub fn specs() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": STEP_DONE,
-                "description": "Mark a step of the approved plan as finished.",
-                "parameters": {
-                    "type": "object",
-                    "properties": { "step": { "type": "integer", "description": "Step number, starting at 1" } },
-                    "required": ["step"]
-                }
-            }
-        }),
+        super::todo::spec(),
     ]
 }
 
@@ -271,11 +235,10 @@ mod tests {
             (parsed.title.as_str(), parsed.description.as_str()),
             ("Locking", "")
         );
-        let mut pinned = Pinned::new(review("").plan());
-        pinned.mark_done(0);
-        let note = pinned.note();
+        let pinned = Pinned::new(review("").plan());
+        let note = pinned.note(true).unwrap();
         assert!(note.contains("Title: Locking\nDescription: Lock accounts. Keep the API.\n"));
-        assert!(note.ends_with("Steps:\n1. [done] read\n2. [ ] edit"));
+        assert!(note.ends_with("Steps:\n1. read\n2. edit"));
     }
 
     #[test]
@@ -287,12 +250,5 @@ mod tests {
         assert!(discussed.contains("about the plan:\nwhy step 2?\n"));
         assert!(discussed.contains("2. edit\n   Note: use sqlx"));
         assert!(discussed.contains("call propose_plan again"));
-    }
-
-    #[test]
-    fn step_index_is_zero_based() {
-        assert_eq!(step_index(&json!({ "step": 2 })).unwrap(), 1);
-        assert_eq!(step_index(&json!({ "step": "1" })).unwrap(), 0);
-        assert!(step_index(&json!({ "step": 0 })).is_err());
     }
 }

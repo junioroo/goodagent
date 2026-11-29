@@ -25,11 +25,15 @@ pub enum Icon {
     ArrowDown,
     ArrowLeft,
     ArrowUp,
+    /// A closed book; hand-made in the Lucide style.
+    Book,
     Check,
     ChevronDown,
     ChevronRight,
     Circle,
     CircleDashed,
+    /// A clock; hand-made in the Lucide style.
+    Clock,
     Code,
     /// Two sheets; hand-made in the Lucide style.
     Copy,
@@ -39,6 +43,8 @@ pub enum Icon {
     /// A folder; hand-made in the Lucide style.
     Folder,
     MessageSquare,
+    /// A microphone; hand-made in the Lucide style.
+    Mic,
     Minus,
     PanelLeftClose,
     PanelLeftOpen,
@@ -65,17 +71,20 @@ impl Icon {
             Self::ArrowDown => pixels!("arrow-down"),
             Self::ArrowLeft => pixels!("arrow-left"),
             Self::ArrowUp => pixels!("arrow-up"),
+            Self::Book => pixels!("book"),
             Self::Check => pixels!("check"),
             Self::ChevronDown => pixels!("chevron-down"),
             Self::ChevronRight => pixels!("chevron-right"),
             Self::Circle => pixels!("circle"),
             Self::CircleDashed => pixels!("circle-dashed"),
+            Self::Clock => pixels!("clock"),
             Self::Code => pixels!("code"),
             Self::Copy => pixels!("copy"),
             Self::Diamond => pixels!("diamond"),
             Self::Dot => pixels!("dot"),
             Self::Folder => pixels!("folder"),
             Self::MessageSquare => pixels!("message-square"),
+            Self::Mic => pixels!("mic"),
             Self::Minus => pixels!("minus"),
             Self::PanelLeftClose => pixels!("panel-left-close"),
             Self::PanelLeftOpen => pixels!("panel-left-open"),
@@ -172,8 +181,25 @@ pub fn overlay(ui: &mut egui::Ui, rect: egui::Rect, widget: impl egui::Widget) -
     layer.put(rect, widget)
 }
 
+/// An icon-only button without a box until hovered.
 pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> egui::Response {
-    ui.add(square(ui.ctx(), icon, size, color))
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.bg_stroke = egui::Stroke::NONE;
+        }
+        let side = size + 2.0 * PADDING;
+        let button = egui::Button::image(image(ui.ctx(), icon, size, color))
+            .rounding(egui::Rounding::same(6.0))
+            .min_size(egui::vec2(side, side));
+        ui.add(button)
+    })
+    .inner
 }
 
 #[cfg(test)]
@@ -187,17 +213,20 @@ mod tests {
             ArrowDown,
             ArrowLeft,
             ArrowUp,
+            Book,
             Check,
             ChevronDown,
             ChevronRight,
             Circle,
             CircleDashed,
+            Clock,
             Code,
             Copy,
             Diamond,
             Dot,
             Folder,
             MessageSquare,
+            Mic,
             Minus,
             PanelLeftClose,
             PanelLeftOpen,

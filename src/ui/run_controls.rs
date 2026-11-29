@@ -2,7 +2,8 @@
 
 use eframe::egui;
 
-use super::icons::{self, Icon};
+use super::icons::Icon;
+use super::widgets;
 use crate::theme;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,7 +38,7 @@ fn pause_button(ui: &mut egui::Ui, busy: bool, paused: bool) -> Option<Control> 
             theme::text(),
         )
     };
-    icons::button(ui, icon, icons::SIZE, color)
+    widgets::round_button(ui, icon, theme::hover(), color)
         .on_hover_text(tip)
         .clicked()
         .then_some(Control::TogglePause)
@@ -45,7 +46,7 @@ fn pause_button(ui: &mut egui::Ui, busy: bool, paused: bool) -> Option<Control> 
 
 fn stop_button(ui: &mut egui::Ui, busy: bool) -> Option<Control> {
     let clicked = busy
-        && icons::button(ui, Icon::Square, icons::SIZE, theme::text())
+        && widgets::round_button(ui, Icon::Square, theme::hover(), theme::text())
             .on_hover_text("stop (esc)")
             .clicked();
     clicked.then_some(Control::Stop)

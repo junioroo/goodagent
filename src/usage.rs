@@ -101,6 +101,8 @@ pub struct Usage {
     pub request: Arc<Vec<Message>>,
     /// Tool definitions sent with it.
     pub tools: usize,
+    /// Model requests made in this conversation since it opened.
+    pub requests: usize,
 }
 
 #[derive(Clone, Default)]
@@ -118,6 +120,10 @@ impl Meter {
         usage.tokens = tokens;
         usage.parts = Parts::of(messages);
         usage.request = Arc::new(messages.to_vec());
+    }
+
+    pub fn request_sent(&self) {
+        self.lock().requests += 1;
     }
 
     pub fn set_tools(&self, tools: usize) {

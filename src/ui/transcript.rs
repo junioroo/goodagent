@@ -136,24 +136,51 @@ fn group_glyph(entries: &[Entry], later: &[usize], start: usize, plan: &Plan) ->
 pub(super) fn entry_list(ui: &mut egui::Ui, entries: &[Entry], offset: usize) {
     let mut i = 0;
     while i < entries.len() {
-        let used = ui
-            .push_id(offset + i, |ui| match (&entries[i], entries.get(i + 1)) {
-                (Entry::ToolCall { name, arguments }, Some(Entry::ToolResult { output, .. })) => {
-                    tool_card(ui, name, arguments, Some(output));
-                    2
-                }
-                (entry, _) => {
-                    let rect = ui.scope(|ui| entry_view(ui, entry)).response.rect;
-                    if let Some(text) = copy_text::of_entry(entry) {
-                        copy_text::hover_button(ui, rect, &text);
-                    }
-                    1
-                }
-            })
-            .inner;
+        let group = &entries[i..i + group_len(&entries[i..])];
+        ui.push_id(offset + i, |ui| culled(ui, |ui| entry_group(ui, group)));
         ui.add_space(ENTRY_SPACING);
-        i += used;
+        i += group.len();
     }
+}
+
+/// A tool call and the result right after it go together; anything else stands alone.
+fn group_len(entries: &[Entry]) -> usize {
+    match entries {
+        [Entry::ToolCall { .. }, Entry::ToolResult { .. }, ..] => 2,
+        _ => 1,
+    }
+}
+
+fn entry_group(ui: &mut egui::Ui, group: &[Entry]) {
+    match group {
+        [Entry::ToolCall { name, arguments }, Entry::ToolResult { output, .. }] => {
+            tool_card(ui, name, arguments, Some(output));
+        }
+        [entry] => {
+            let rect = ui.scope(|ui| entry_view(ui, entry)).response.rect;
+            if let Some(text) = copy_text::of_entry(entry) {
+                copy_text::hover_button(ui, rect, &text);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Draws `add`, unless the height it had last time would put it out of view: then it only
+/// takes that space, so long chats don't lay out and parse every message each frame.
+pub(super) fn culled(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let width = ui.available_width();
+    // Text wraps differently at another width, so heights are kept per width.
+    let key = ui.id().with(("entry_height", width.round() as i32));
+    if let Some(height) = ui.data(|d| d.get_temp::<f32>(key)) {
+        let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
+        if !ui.is_rect_visible(rect) {
+            ui.allocate_space(egui::vec2(width, height));
+            return;
+        }
+    }
+    let height = ui.scope(add).response.rect.height();
+    ui.data_mut(|d| d.insert_temp(key, height));
 }
 
 /// A clickable step header with a divider; the open state only changes when the user clicks.
@@ -246,7 +273,7 @@ fn approval_hint(ui: &mut egui::Ui) {
 
 fn welcome(ui: &mut egui::Ui) {
     ui.add_space(24.0);
-    let title = RichText::new("goodagent")
+    let title = RichText::new("GoodAgent")
         .color(theme::accent_text())
         .heading();
     icons::titled(ui, Icon::Diamond, title, theme::accent_text());
@@ -295,17 +322,14 @@ fn info_view(ui: &mut egui::Ui, text: &str) {
 }
 
 fn assistant_view(ui: &mut egui::Ui, text: &str) {
-    ui.horizontal_top(|ui| {
-        icons::show(ui, Icon::Dot, icons::SIZE, theme::text());
-        ui.vertical(|ui| markdown::show(ui, text));
-    });
+    ui.vertical(|ui| markdown::show(ui, text));
 }
 
 fn error_view(ui: &mut egui::Ui, text: &str) {
     egui::Frame::none()
         .fill(theme::error_fill())
         .stroke(theme::hairline(theme::red()))
-        .rounding(Rounding::same(4.0))
+        .rounding(Rounding::same(8.0))
         .inner_margin(Margin::symmetric(10.0, 6.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -316,18 +340,25 @@ fn error_view(ui: &mut egui::Ui, text: &str) {
         });
 }
 
+/// The user's message as a bubble on the right, up to most of the width.
 fn user_view(ui: &mut egui::Ui, goal: &str, input: &str) {
-    egui::Frame::none()
-        .fill(theme::surface())
-        .rounding(Rounding::same(4.0))
-        .inner_margin(Margin::symmetric(10.0, 6.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("> {goal}")).color(theme::text()));
-            if !input.trim().is_empty() {
-                ui.label(theme::muted(preview(input, MAX_OUTPUT_PREVIEW * 3)).small());
-            }
-        });
+    let max_width = ui.available_width() * 0.8;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        egui::Frame::none()
+            .fill(theme::hover())
+            .rounding(Rounding::same(12.0))
+            .inner_margin(Margin::symmetric(12.0, 8.0))
+            .show(ui, |ui| {
+                ui.set_max_width(max_width);
+                ui.vertical(|ui| {
+                    ui.add(Label::new(RichText::new(goal).color(theme::text())).wrap());
+                    if !input.trim().is_empty() {
+                        let input = preview(input, MAX_OUTPUT_PREVIEW * 3);
+                        ui.add(Label::new(theme::muted(input).small()).wrap());
+                    }
+                });
+            });
+    });
 }
 
 /// Collapsed by default, showing the latest words so streaming thoughts stay visible.
@@ -351,7 +382,7 @@ fn tool_card(ui: &mut egui::Ui, name: &str, arguments: &str, output: Option<&str
     tool_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            icons::show(ui, Icon::Dot, icons::SIZE, theme::accent_text());
+            icons::show(ui, Icon::ChevronRight, icons::SMALL, theme::muted_color());
             tool_name(ui, name);
             let args = format!("({})", preview(arguments, MAX_ARGS_PREVIEW));
             ui.add(Label::new(theme::muted(args).small()).wrap());
@@ -375,7 +406,11 @@ fn tool_name(ui: &mut egui::Ui, name: &str) {
         ui.label(theme::muted("task"));
         icons::show(ui, Icon::ChevronRight, icons::SMALL, theme::muted_color());
     }
-    ui.label(RichText::new(tool.unwrap_or(name)).strong());
+    ui.label(
+        RichText::new(tool.unwrap_or(name))
+            .monospace()
+            .color(theme::text()),
+    );
 }
 
 fn tool_result_view(ui: &mut egui::Ui, name: &str, output: &str) {
@@ -389,7 +424,7 @@ fn tool_result_view(ui: &mut egui::Ui, name: &str, output: &str) {
 fn tool_frame() -> egui::Frame {
     egui::Frame::none()
         .stroke(theme::hairline(theme::border()))
-        .rounding(Rounding::same(4.0))
+        .rounding(Rounding::same(8.0))
         .inner_margin(Margin::symmetric(10.0, 6.0))
 }
 
@@ -471,6 +506,69 @@ fn tail(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws a long transcript in a scroll area for a few frames; returns the text painted in
+    /// the last one and the content height of the first and last.
+    fn long_transcript(frames: usize) -> (String, f32, f32) {
+        let entries: Vec<Entry> = (0..300)
+            .map(|n| Entry::Assistant(format!("entry {n} with **bold** text")))
+            .collect();
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let (mut painted, mut heights) = (String::new(), Vec::new());
+        for _ in 0..frames {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = egui::ScrollArea::vertical().show(ui, |ui| {
+                        entry_list(ui, &entries, 0);
+                    });
+                    heights.push(area.content_size.y);
+                });
+            });
+            painted.clear();
+            for shape in &output.shapes {
+                crate::ui::sidebar::tests::collect_text(&shape.shape, &mut painted);
+            }
+        }
+        (painted, heights[0], *heights.last().unwrap())
+    }
+
+    /// A long chat laid out (and re-parsed) every entry each frame, which made old chats slow.
+    #[test]
+    fn entries_out_of_view_are_not_laid_out_but_keep_their_space() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut built = 0;
+        for _ in 0..3 {
+            built = 0;
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for n in 0..300 {
+                            ui.push_id(n, |ui| {
+                                culled(ui, |ui| {
+                                    built += 1;
+                                    ui.label(format!("entry {n}"));
+                                })
+                            });
+                        }
+                    });
+                });
+            });
+        }
+        assert!(built < 60, "{built} of 300 entries were laid out");
+        let (painted, first, last) = long_transcript(3);
+        assert!(painted.contains("entry 0 "), "visible entries draw");
+        assert_eq!(first, last, "the scroll height stays the same");
+    }
 
     #[test]
     fn a_paused_run_shows_no_working_spinner() {

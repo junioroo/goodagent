@@ -69,7 +69,13 @@ struct Palette {
     panel: Color32,
     surface: Color32,
     hover: Color32,
+    /// Raised buttons on panels, e.g. "New chat": a step lighter than the panel.
+    raised: Color32,
     border: Color32,
+    /// Borders of hovered and focused controls.
+    border_strong: Color32,
+    /// Behind selected items and selected text, under `text`.
+    selection: Color32,
     text: Color32,
     muted: Color32,
     accent: Color32,
@@ -79,6 +85,8 @@ struct Palette {
     accent_text: Color32,
     green: Color32,
     yellow: Color32,
+    /// Running chats in the sidebar.
+    orange: Color32,
     red: Color32,
     /// Background of error callouts and removed diff lines.
     error_fill: Color32,
@@ -93,45 +101,53 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 const DARK: Palette = Palette {
-    bg: rgb(0x14, 0x14, 0x13),
-    panel: rgb(0x1a, 0x1a, 0x19),
-    surface: rgb(0x24, 0x23, 0x21),
-    hover: rgb(0x2e, 0x2d, 0x2a),
-    border: rgb(0x3a, 0x39, 0x36),
-    text: rgb(0xe8, 0xe6, 0xe3),
-    muted: rgb(0x8a, 0x88, 0x84),
-    accent: rgb(0x65, 0x00, 0x65),
-    on_accent: rgb(0xe8, 0xe6, 0xe3),
-    accent_text: rgb(0xc7, 0x79, 0xc7),
-    green: rgb(0x8c, 0xc2, 0x6f),
+    bg: rgb(0x1d, 0x1c, 0x1a),
+    panel: rgb(0x17, 0x16, 0x15),
+    surface: rgb(0x26, 0x25, 0x23),
+    hover: rgb(0x2f, 0x2d, 0x2a),
+    raised: rgb(0x38, 0x36, 0x32),
+    border: rgb(0x35, 0x33, 0x30),
+    border_strong: rgb(0x4a, 0x47, 0x43),
+    selection: rgb(0x5a, 0x3a, 0x28),
+    text: rgb(0xec, 0xe8, 0xe1),
+    muted: rgb(0x9b, 0x96, 0x8d),
+    accent: rgb(0xd4, 0x83, 0x5a),
+    on_accent: rgb(0x1d, 0x1c, 0x1a),
+    accent_text: rgb(0xe0, 0x9a, 0x74),
+    green: rgb(0x8f, 0xb5, 0x73),
     yellow: rgb(0xe5, 0xc0, 0x7b),
+    orange: rgb(0xf0, 0x96, 0x3c),
     red: rgb(0xe0, 0x6c, 0x6c),
-    error_fill: rgb(0x2e, 0x1c, 0x1c),
-    added_fill: rgb(0x1c, 0x2e, 0x1c),
-    added_gutter: rgb(0x24, 0x3d, 0x24),
-    removed_gutter: rgb(0x3d, 0x24, 0x24),
-    hunk_fill: rgb(0x22, 0x1c, 0x2a),
+    error_fill: rgb(0x2e, 0x1f, 0x1d),
+    added_fill: rgb(0x1f, 0x2a, 0x1c),
+    added_gutter: rgb(0x2a, 0x3a, 0x24),
+    removed_gutter: rgb(0x3d, 0x26, 0x24),
+    hunk_fill: rgb(0x2a, 0x23, 0x1e),
 };
 
 const LIGHT: Palette = Palette {
-    bg: rgb(0xfa, 0xfa, 0xf9),
-    panel: rgb(0xf1, 0xf0, 0xee),
+    bg: rgb(0xfa, 0xf9, 0xf6),
+    panel: rgb(0xf2, 0xf0, 0xeb),
     surface: rgb(0xff, 0xff, 0xff),
-    hover: rgb(0xe6, 0xe4, 0xe1),
-    border: rgb(0xd4, 0xd1, 0xcc),
+    hover: rgb(0xeb, 0xe8, 0xe2),
+    raised: rgb(0xff, 0xff, 0xff),
+    border: rgb(0xde, 0xda, 0xd2),
+    border_strong: rgb(0xc9, 0xc4, 0xba),
+    selection: rgb(0xf3, 0xd9, 0xc9),
     text: rgb(0x1f, 0x1e, 0x1c),
-    muted: rgb(0x6b, 0x69, 0x64),
-    accent: rgb(0x65, 0x00, 0x65),
+    muted: rgb(0x6b, 0x67, 0x5f),
+    accent: rgb(0xc2, 0x64, 0x3b),
     on_accent: rgb(0xff, 0xff, 0xff),
-    accent_text: rgb(0x8a, 0x1f, 0x8a),
-    green: rgb(0x2e, 0x7d, 0x32),
+    accent_text: rgb(0xa8, 0x53, 0x2f),
+    green: rgb(0x3d, 0x7a, 0x2a),
     yellow: rgb(0x8a, 0x5a, 0x00),
-    red: rgb(0xc6, 0x28, 0x28),
-    error_fill: rgb(0xfb, 0xe7, 0xe7),
-    added_fill: rgb(0xe6, 0xf4, 0xe6),
-    added_gutter: rgb(0xcd, 0xe9, 0xcd),
-    removed_gutter: rgb(0xf3, 0xcd, 0xcd),
-    hunk_fill: rgb(0xef, 0xe6, 0xf3),
+    orange: rgb(0xc2, 0x5e, 0x00),
+    red: rgb(0xc0, 0x39, 0x2b),
+    error_fill: rgb(0xfb, 0xe9, 0xe6),
+    added_fill: rgb(0xe8, 0xf3, 0xe2),
+    added_gutter: rgb(0xd0, 0xe7, 0xc6),
+    removed_gutter: rgb(0xf3, 0xd0, 0xcb),
+    hunk_fill: rgb(0xf4, 0xea, 0xe2),
 };
 
 static LIGHT_ON_SCREEN: AtomicBool = AtomicBool::new(false);
@@ -156,6 +172,19 @@ pub fn surface() -> Color32 {
 pub fn border() -> Color32 {
     palette().border
 }
+pub fn border_strong() -> Color32 {
+    palette().border_strong
+}
+pub fn raised() -> Color32 {
+    palette().raised
+}
+
+pub fn hover() -> Color32 {
+    palette().hover
+}
+pub fn selection() -> Color32 {
+    palette().selection
+}
 pub fn text() -> Color32 {
     palette().text
 }
@@ -176,6 +205,9 @@ pub fn green() -> Color32 {
 }
 pub fn yellow() -> Color32 {
     palette().yellow
+}
+pub fn orange() -> Color32 {
+    palette().orange
 }
 pub fn red() -> Color32 {
     palette().red
@@ -228,7 +260,10 @@ pub fn apply(ctx: &egui::Context, theme: ThemeChoice, font: FontChoice) {
             style.visuals = visuals(mode, palette);
             style.text_styles = text_styles(font);
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            style.spacing.button_padding = egui::vec2(10.0, 4.0);
+            style.spacing.button_padding = egui::vec2(10.0, 5.0);
+            style.spacing.interact_size.y = 26.0;
+            style.spacing.menu_margin = Margin::same(6.0);
+            style.spacing.window_margin = Margin::same(16.0);
             // Text in labels and replies can be selected, across several at once, and copied.
             style.interaction.selectable_labels = true;
             style.interaction.multi_widget_text_select = true;
@@ -263,8 +298,38 @@ pub fn muted(text: impl Into<String>) -> RichText {
     RichText::new(text).color(muted_color())
 }
 
+/// A slider that shows on cards too. egui paints the track with the inactive fill, which is the
+/// card colour, so the track, its filled part and the handle get their own colours here.
+pub fn slider<Num: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut Num,
+    range: std::ops::RangeInclusive<Num>,
+) -> egui::Response {
+    ui.scope(|ui| {
+        slider_visuals(ui.visuals_mut(), palette());
+        ui.add(egui::Slider::new(value, range))
+    })
+    .inner
+}
+
+fn slider_visuals(visuals: &mut egui::Visuals, p: &Palette) {
+    visuals.widgets.inactive.bg_fill = p.border_strong;
+    visuals.widgets.hovered.bg_fill = p.accent;
+    visuals.widgets.active.bg_fill = p.accent;
+    visuals.selection.bg_fill = p.accent;
+    visuals.slider_trailing_fill = true;
+}
+
+/// The main action of a view: text-coloured fill, background-coloured text.
 pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).color(on_accent()).strong()).fill(accent())
+    egui::Button::new(RichText::new(text).color(bg()).strong())
+        .fill(text_fill())
+        .stroke(Stroke::NONE)
+}
+
+/// The fill of primary buttons: the text colour, a touch softer.
+fn text_fill() -> Color32 {
+    text().gamma_multiply(0.92)
 }
 
 pub fn panel_frame(fill: Color32, margin: f32) -> egui::Frame {
@@ -275,25 +340,35 @@ pub fn panel_frame(fill: Color32, margin: f32) -> egui::Frame {
 
 pub fn card_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(panel())
+        .fill(surface())
         .stroke(hairline(border()))
-        .rounding(Rounding::same(6.0))
+        .rounding(Rounding::same(10.0))
         .inner_margin(Margin::same(12.0))
 }
 
-/// A titled settings card.
+/// A small muted heading over a group, e.g. "Recents".
+pub fn caption(text: &str) -> RichText {
+    RichText::new(text).color(muted_color()).small()
+}
+
+/// A titled group: a caption and its contents, without a box.
 pub fn section(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
-    card_frame().show(ui, |ui| {
+    ui.vertical(|ui| {
         ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new(title.to_uppercase())
-                .color(accent_text())
-                .strong(),
-        );
-        ui.add_space(6.0);
+        ui.label(caption(&sentence_case(title)).strong());
+        ui.add_space(4.0);
         add_contents(ui);
     });
-    ui.add_space(12.0);
+    ui.add_space(14.0);
+}
+
+/// "LLM provider" stays, "changed files" becomes "Changed files".
+fn sentence_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// The first of `paths` that exists, as egui font data.
@@ -377,28 +452,44 @@ fn visuals(mode: Theme, p: &Palette) -> egui::Visuals {
     visuals.extreme_bg_color = p.surface;
     visuals.faint_bg_color = p.panel;
     visuals.hyperlink_color = p.accent_text;
-    visuals.selection.bg_fill = p.accent;
-    visuals.selection.stroke = hairline(p.on_accent);
-    visuals.window_rounding = Rounding::same(6.0);
+    visuals.selection.bg_fill = p.selection;
+    visuals.selection.stroke = hairline(p.text);
+    visuals.window_rounding = Rounding::same(10.0);
+    visuals.menu_rounding = Rounding::same(8.0);
     visuals.window_stroke = hairline(p.border);
+    visuals.window_shadow = soft_shadow(mode);
+    visuals.popup_shadow = soft_shadow(mode);
+    visuals.text_cursor.stroke = egui::Stroke::new(2.0_f32, p.accent);
+    visuals.striped = false;
 
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_stroke = hairline(p.border);
     widgets.noninteractive.fg_stroke = hairline(p.text);
+    widgets.noninteractive.rounding = Rounding::same(6.0);
     for (state, fill, stroke) in [
         (&mut widgets.inactive, p.surface, p.border),
-        (&mut widgets.hovered, p.hover, p.accent),
-        (&mut widgets.active, p.hover, p.accent),
-        (&mut widgets.open, p.hover, p.border),
+        (&mut widgets.hovered, p.hover, p.border_strong),
+        (&mut widgets.active, p.hover, p.border_strong),
+        (&mut widgets.open, p.hover, p.border_strong),
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = hairline(stroke);
         state.fg_stroke = hairline(p.text);
-        state.rounding = Rounding::same(4.0);
+        state.rounding = Rounding::same(6.0);
         state.expansion = 0.0;
     }
     visuals
+}
+
+fn soft_shadow(mode: Theme) -> egui::Shadow {
+    let alpha = if mode == Theme::Dark { 90 } else { 28 };
+    egui::Shadow {
+        offset: egui::vec2(0.0, 4.0),
+        blur: 16.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(alpha),
+    }
 }
 
 pub fn hairline(color: Color32) -> Stroke {
@@ -482,6 +573,27 @@ mod tests {
         for (mode, palette) in [(Theme::Dark, &DARK), (Theme::Light, &LIGHT)] {
             let v = visuals(mode, palette);
             assert!(contrast(v.selection.stroke.color, v.selection.bg_fill) >= 4.5);
+        }
+    }
+
+    /// The track was drawn in the card colour and could not be seen.
+    #[test]
+    fn slider_track_and_fill_show_on_cards_and_panels_in_both_themes() {
+        for (mode, palette) in [(Theme::Dark, &DARK), (Theme::Light, &LIGHT)] {
+            let mut v = visuals(mode, palette);
+            slider_visuals(&mut v, palette);
+            for behind in [palette.surface, palette.bg, palette.panel] {
+                let track = v.widgets.inactive.bg_fill;
+                assert!(
+                    contrast(track, behind) >= 1.3,
+                    "{mode:?} track on {behind:?}"
+                );
+                assert!(
+                    contrast(v.selection.bg_fill, behind) >= 2.5,
+                    "{mode:?} fill"
+                );
+            }
+            assert!(v.slider_trailing_fill);
         }
     }
 

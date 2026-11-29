@@ -191,6 +191,22 @@ impl ChatTree {
         }
     }
 
+    /// Replaces the content of the tool results `ids` on `id`'s path with `placeholder`.
+    pub fn clear_results(&mut self, id: usize, ids: &[String], placeholder: &str) {
+        for turn in self.chain(id) {
+            let messages = self.turns[turn].messages.iter_mut();
+            for message in messages.filter(|m| m.role == "tool") {
+                if message
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|c| ids.contains(c))
+                {
+                    message.content = placeholder.to_string();
+                }
+            }
+        }
+    }
+
     /// The turns from `id` up to the first one, newest first.
     fn chain(&self, mut id: usize) -> Vec<usize> {
         let mut chain = Vec::new();
@@ -327,6 +343,26 @@ mod tests {
             4,
             "a sibling branch keeps everything"
         );
+    }
+
+    /// Results cleared by the worker came back on the next turn, since the UI sends the history.
+    #[test]
+    fn cleared_tool_results_stay_cleared_on_the_path() {
+        let mut tree = ChatTree::default();
+        let first = tree.add(0, "read");
+        tree.turn_mut(first).messages = vec![
+            Message::user("read"),
+            Message::tool("c1", "long file".into()),
+            Message::tool("c2", "other".into()),
+        ];
+        let second = answered(&mut tree, first, "next");
+        tree.clear_results(second, &["c1".into()], "[cleared]");
+        let contents: Vec<_> = tree
+            .history(second)
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(contents[..3], ["read", "[cleared]", "other"]);
     }
 
     #[test]

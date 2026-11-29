@@ -7,7 +7,7 @@ use crate::config::{McpServerConfig, Settings};
 use crate::html;
 use crate::mcp::{McpClient, McpTool};
 use crate::memory::{self, Source};
-use crate::web;
+use crate::{python, web};
 
 const MAX_TOOL_NAME: usize = 64;
 const STRIP_HTML: &str = "strip_html";
@@ -35,7 +35,7 @@ pub struct Toolbox {
 impl Toolbox {
     /// Connects every enabled server; failures are reported through `on_error` and skipped.
     pub fn connect(settings: &Settings, mut on_error: impl FnMut(String)) -> Self {
-        let mut specs = vec![strip_html_spec(), remember_spec()];
+        let mut specs = vec![strip_html_spec(), remember_spec(), python::spec()];
         specs.extend(web::specs(&settings.searxng_url));
         let mut toolbox = Self {
             clients: Vec::new(),
@@ -86,6 +86,7 @@ impl Toolbox {
         let text = |key: &str| arguments[key].as_str().unwrap_or_default();
         match name {
             REMEMBER => return remember(&arguments, self.project.as_deref()),
+            python::RUN_PYTHON => return python::run(text("code")),
             web::FETCH => return web::fetch(text("url")),
             web::SEARCH => return web::search(&self.searxng, text("query")),
             _ => {}
@@ -127,6 +128,12 @@ impl Toolbox {
             },
         );
     }
+}
+
+/// The tools without `strip_html`, for code mode, where HTML results are converted anyway.
+pub fn without_html_tool(mut specs: Vec<Value>) -> Vec<Value> {
+    specs.retain(|spec| spec["function"]["name"] != STRIP_HTML);
+    specs
 }
 
 fn strip_html_spec() -> Value {
@@ -209,4 +216,20 @@ pub fn parse_arguments(raw: &str) -> Result<Value> {
         "tool arguments are not valid JSON; the call was probably cut off for being too long. \
          Send long content in smaller parts (write_file with append true)",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// strip_html was sent with every code request though tool results are converted anyway.
+    #[test]
+    fn code_mode_drops_the_html_tool_only() {
+        let specs = without_html_tool(vec![strip_html_spec(), remember_spec()]);
+        let names: Vec<_> = specs
+            .iter()
+            .map(|s| s["function"]["name"].clone())
+            .collect();
+        assert_eq!(names, vec![json!(REMEMBER)]);
+    }
 }

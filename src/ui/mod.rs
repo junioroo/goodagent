@@ -1,4 +1,6 @@
+mod agents_view;
 mod approval_card;
+mod background;
 mod changes_panel;
 mod chat_page;
 mod chat_store;
@@ -15,13 +17,16 @@ mod context_preview;
 mod context_view;
 mod copy_text;
 mod details_panel;
+mod dictation;
 mod diff_view;
 mod edit_menu;
 mod file_manager;
 mod file_tree;
+mod frame_stats;
 mod goal_view;
 mod history_page;
 mod icons;
+mod input_toolbar;
 mod keys;
 mod latex;
 mod learnings_view;
@@ -38,19 +43,22 @@ mod run_controls;
 mod run_log;
 mod scroll;
 mod settings_page;
+mod shell;
 mod sidebar;
+mod status;
+mod status_view;
 mod step_chat;
 mod sticky;
 mod tab_bar;
+mod todo_list;
 mod transcript;
+mod widgets;
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Key, Margin, RichText};
+use eframe::egui::{self, Key};
 
-use crate::code::Approvals;
 use crate::config::{ProjectEntry, Settings};
-use crate::thinking::Thinking;
 use crate::{autocompact, memory, theme};
 use close_guard::CloseGuard;
 use details_panel::DetailsPanel;
@@ -59,8 +67,7 @@ use icons::Icon;
 use memory_page::MemoryPage;
 use project_tab::ProjectTab;
 use settings_page::SettingsPage;
-use sidebar::Mode;
-use tab_bar::{TabAction, TabBar, TabInfo};
+use tab_bar::{TabAction, TabBar};
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Page {
@@ -88,6 +95,8 @@ pub struct App {
     /// Saving settings failed.
     header_error: Option<String>,
     close_guard: CloseGuard,
+    dictation: dictation::Dictation,
+    frame_stats: frame_stats::FrameStats,
 }
 
 impl App {
@@ -113,6 +122,8 @@ impl App {
             details_panel: DetailsPanel::default(),
             header_error: None,
             close_guard: CloseGuard::default(),
+            dictation: dictation::Dictation::default(),
+            frame_stats: frame_stats::FrameStats::default(),
         }
     }
 
@@ -122,75 +133,6 @@ impl App {
 
     fn tab_mut(&mut self) -> &mut ProjectTab {
         &mut self.tabs[self.active]
-    }
-
-    fn show_header(&mut self, ctx: &egui::Context) {
-        let frame =
-            theme::panel_frame(theme::panel(), 0.0).inner_margin(Margin::symmetric(14.0, 8.0));
-        egui::TopBottomPanel::top("header")
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let work = self.page == Page::Work;
-                    if work && sidebar_toggle(ui, &mut self.settings.show_left_sidebar, true) {
-                        self.save_settings();
-                    }
-                    if !work {
-                        let label = format!("back to {}", self.tab().mode.name());
-                        let back = icons::labeled(ui.ctx(), Icon::ArrowLeft, label, theme::text());
-                        if ui.add(back).clicked() {
-                            self.page = Page::Work;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let right = &mut self.settings.show_right_sidebar;
-                        if work && sidebar_toggle(ui, right, false) {
-                            self.save_settings();
-                        }
-                        self.settings_menu(ui);
-                        commands_menu::show(ui);
-                        self.autocompact_toggle(ui);
-                        self.context_meter(ui);
-                        self.checking_label(ui);
-                        self.thinking_picker(ui);
-                        if self.tab().mode != Mode::Chat {
-                            self.approvals_picker(ui);
-                        }
-                        if let Some(error) = &self.header_error {
-                            ui.label(RichText::new(error).color(theme::red()).small());
-                        }
-                        ui.add(egui::Label::new(theme::muted(self.header_info())).truncate());
-                    });
-                });
-            });
-    }
-
-    /// The project tabs, under the top bar.
-    fn show_tabs(&mut self, ctx: &egui::Context) {
-        let frame =
-            theme::panel_frame(theme::panel(), 0.0).inner_margin(Margin::symmetric(14.0, 6.0));
-        let infos: Vec<TabInfo> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| TabInfo {
-                title: tab.title(),
-                working: tab.is_working(),
-                closable: index > 0,
-            })
-            .collect();
-        let action = egui::TopBottomPanel::top("tabs")
-            .frame(frame)
-            .show(ctx, |ui| {
-                // Many tabs scroll sideways instead of widening the window.
-                egui::ScrollArea::horizontal()
-                    .show(ui, |ui| self.tab_bar.show(ui, &infos, self.active))
-                    .inner
-            })
-            .inner;
-        if let Some(action) = action {
-            self.apply_tab_action(action);
-        }
     }
 
     fn apply_tab_action(&mut self, action: TabAction) {
@@ -250,120 +192,11 @@ impl App {
         self.save_settings();
     }
 
-    /// The gear at the top right: history, memory and settings.
-    fn settings_menu(&mut self, ui: &mut egui::Ui) {
-        let gear = icons::square(ui.ctx(), Icon::Settings, 16.0, theme::text());
-        let pages = [
-            (Page::History, "history"),
-            (Page::Memory, "memory"),
-            (Page::Settings, "settings"),
-        ];
-        let menu = egui::menu::menu_custom_button(ui, gear, |ui| {
-            for (page, label) in pages {
-                if ui.selectable_label(self.page == page, label).clicked() {
-                    self.page = page;
-                    ui.close_menu();
-                }
-            }
-        });
-        menu.response.on_hover_text("history, memory, settings");
-    }
-
-    /// Thinking level next to the model; the next request uses it, even mid-run.
-    fn thinking_picker(&mut self, ui: &mut egui::Ui) {
-        let before = self.settings.thinking;
-        egui::ComboBox::from_id_salt("thinking")
-            .selected_text(format!("thinking: {}", before.name()))
-            .width(120.0)
-            .show_ui(ui, |ui| {
-                for level in Thinking::ALL {
-                    ui.selectable_value(&mut self.settings.thinking, level, level.name());
-                }
-            })
-            .response
-            .on_hover_text("auto lets the server decide");
-        if self.settings.thinking != before {
-            self.settings.thinking.make_current();
-            self.save_settings();
-        }
-    }
-
     fn compact_sizes(&self) -> autocompact::Sizes {
         autocompact::Sizes {
             context: self.settings.context_tokens,
             every: self.settings.compact_every,
             summary: self.settings.summary_tokens,
-        }
-    }
-
-    fn autocompact_toggle(&mut self, ui: &mut egui::Ui) {
-        let hint = format!(
-            "summarize older messages at {} tokens (sizes in settings)",
-            self.compact_sizes().trigger()
-        );
-        let toggle = ui.checkbox(&mut self.settings.autocompact, "autocompact");
-        if toggle.on_hover_text(hint).changed() {
-            self.save_settings();
-        }
-    }
-
-    /// Green while the finish check runs for the conversation on screen.
-    fn checking_label(&self, ui: &mut egui::Ui) {
-        if self.tab().is_checking() {
-            let text = RichText::new("checking").color(theme::green()).small();
-            ui.label(text)
-                .on_hover_text("checking whether the reply or step really finished");
-            icons::show(ui, Icon::Dot, icons::SMALL, theme::green());
-        }
-    }
-
-    /// How full the context of the conversation on screen is, e.g. `ctx 23k / 64k`.
-    fn context_meter(&self, ui: &mut egui::Ui) {
-        let tokens = self.tab().context_tokens();
-        let size = autocompact::context_size();
-        if tokens == 0 || size == 0 {
-            return;
-        }
-        let text = format!(
-            "ctx {} / {}",
-            context_view::thousands(tokens),
-            context_view::thousands(size)
-        );
-        let color = if context_view::near_limit(tokens, size) {
-            theme::yellow()
-        } else {
-            theme::muted_color()
-        };
-        ui.label(RichText::new(text).color(color).small())
-            .on_hover_text("context used at the latest request; autocompact starts at the mark in the context section");
-    }
-
-    /// Manual / auto / vibe for code mode and agent steps in every tab (one setting, also in
-    /// code mode's project section).
-    fn approvals_picker(&mut self, ui: &mut egui::Ui) {
-        let before = self.settings.code_approvals();
-        let label = format!("approvals: {}", before.name());
-        let text = match before {
-            Approvals::Vibe => RichText::new(label).color(theme::red()),
-            _ => RichText::new(label),
-        };
-        let mut chosen = before;
-        egui::ComboBox::from_id_salt("approvals")
-            .selected_text(text)
-            .width(130.0)
-            .show_ui(ui, |ui| {
-                for approvals in Approvals::ALL {
-                    ui.selectable_value(&mut chosen, approvals, approvals.name());
-                }
-            })
-            .response
-            .on_hover_text("manual asks for every change · auto skips safe ones · vibe never asks");
-        if chosen != before {
-            self.settings.set_code_approvals(chosen);
-            for tab in &mut self.tabs {
-                tab.set_approvals(chosen);
-            }
-            self.save_settings();
         }
     }
 
@@ -373,37 +206,6 @@ impl App {
             .save()
             .err()
             .map(|err| format!("Could not save settings: {err:#}"));
-    }
-
-    fn header_info(&self) -> String {
-        let model = match self.settings.provider.model.as_str() {
-            "" => "no model selected",
-            model => model,
-        };
-        let servers = self
-            .settings
-            .mcp_servers
-            .iter()
-            .filter(|s| s.enabled)
-            .count();
-        format!("{model} · {servers} mcp servers")
-    }
-
-    fn show_sidebar(&mut self, ctx: &egui::Context) {
-        let Self {
-            tabs,
-            active,
-            settings,
-            ..
-        } = self;
-        let tab = &mut tabs[*active];
-        egui::SidePanel::left("sidebar")
-            .resizable(true)
-            .default_width(320.0)
-            .frame(theme::panel_frame(theme::panel(), 14.0))
-            .show_animated(ctx, settings.show_left_sidebar, |ui| {
-                tab.show_sidebar(ui, ctx, settings);
-            });
     }
 
     fn show_history(&mut self, ctx: &egui::Context) {
@@ -461,29 +263,36 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let started = std::time::Instant::now();
         autocompact::configure(self.settings.autocompact, self.compact_sizes());
         crate::done_check::configure(self.settings.check_done);
         crate::prefill::configure(self.settings.prefill, &self.settings.prefill_text);
         theme::sync(ctx);
         self.poll_tabs();
         self.settings_page.poll(&mut self.settings);
+        if self.dictation.begin(ctx, &self.settings.speech) {
+            self.settings_page.open_speech();
+            self.page = Page::Settings;
+        }
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         if escape && self.page == Page::Work && !self.tab_bar.is_renaming() {
             self.tab_mut().stop_current();
         }
         // The sidebar goes first so it spans the full window height, beside the top bar.
-        if self.page == Page::Work {
-            self.show_sidebar(ctx);
+        self.show_sidebar(ctx);
+        if self.page != Page::Settings {
+            self.show_top_bar(ctx);
         }
-        self.show_header(ctx);
         if self.page == Page::Work {
-            self.show_tabs(ctx);
-            let details = self.tab().details();
             let open = self.settings.show_right_sidebar;
-            if let Some(goal) = self.details_panel.show(ctx, details, open) {
+            let tab = &mut self.tabs[self.active];
+            let details = tab.details();
+            let side_tab = |ui: &mut egui::Ui, which| tab.show_side_tab(ui, which);
+            if let Some(goal) = self.details_panel.show(ctx, details, open, side_tab) {
                 self.tabs[self.active].set_goal(goal);
             }
         }
+        self.offer_picks(ctx);
         match self.page {
             Page::Work => {
                 let Self {
@@ -496,21 +305,20 @@ impl eframe::App for App {
             }
             Page::History => self.show_history(ctx),
             Page::Memory => self.show_memory(ctx),
-            Page::Settings => {
-                egui::CentralPanel::default()
-                    .frame(theme::panel_frame(theme::bg(), 18.0))
-                    .show(ctx, |ui| self.settings_page.show(ui, &mut self.settings));
-            }
+            Page::Settings => self.show_settings(ctx),
         }
+        self.apply_picks(ctx);
         self.last_page = self.page;
         let working = self.tabs.iter().any(ProjectTab::is_working);
         self.close_guard.show(ctx, working);
         theme::pointer_on_clickable(ctx);
+        self.frame_stats.record(ctx, started.elapsed());
     }
 
     /// Background commands would outlive the window otherwise.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::code::jobs::stop_all();
+        self.dictation.shut_down();
     }
 }
 

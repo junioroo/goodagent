@@ -2,10 +2,18 @@ use crate::agent::Task;
 use crate::llm::Message;
 
 /// Added to the chat and code prompts.
-pub const ASK_WHEN_UNCLEAR: &str = "Before doing any work, check that the request is clear. If \
-it is unclear or ambiguous, or you would have to guess something important (scope, which files, \
-expected behaviour), do not start and do not guess: ask the user short clarifying questions, end \
-your reply, and continue only after the answers.";
+pub const ASK_WHEN_UNCLEAR: &str = "# Asking questions\n\
+- Ask before starting only when the request itself is unclear: it could be read in ways that \
+change the result, or you would have to guess something important (scope, which files, expected \
+behaviour). Then ask short clarifying questions, end your reply, and continue after the answers.\n\
+- Once the request is clear, finish it without checking in again. Problems you meet on the way \
+are yours to work through; ask only when you need something only the user has.";
+
+/// Added to the chat, code and agent prompts, next to the `run_python` tool.
+pub const USE_PYTHON: &str = "# Math\n\
+- Use run_python for every calculation, even simple arithmetic, and for statistics, \
+percentages, dates and unit conversions. Never work numbers out in your head: print the result \
+and use it.";
 
 /// Lets the planner ask instead of plan, for the first planning of a goal.
 const PLANNER_QUESTIONS: &str = " If the goal is unclear or ambiguous in a way that would change \

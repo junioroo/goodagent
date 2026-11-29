@@ -15,6 +15,9 @@ use crate::config;
 pub const MAX_GLOBAL: usize = 50;
 pub const MAX_PER_PROJECT: usize = 30;
 pub const MAX_CHARS: usize = 300;
+/// Learnings sent with every request: the newest global ones and the newest of the project.
+pub const PROMPT_GLOBAL: usize = 20;
+pub const PROMPT_PER_PROJECT: usize = 15;
 
 /// Workers and the UI all read-modify-write the same file.
 static FILE_LOCK: Mutex<()> = Mutex::new(());
@@ -127,12 +130,12 @@ impl Memory {
     pub fn prompt_section(&self, project: Option<&str>) -> String {
         let global = section(
             "Learnings from earlier work (use them when relevant):",
-            &self.in_scope(None),
+            newest(&self.in_scope(None), PROMPT_GLOBAL),
         );
         let local = project.map_or_else(String::new, |project| {
             section(
                 "Learnings for this project folder:",
-                &self.in_scope(Some(project)),
+                newest(&self.in_scope(Some(project)), PROMPT_PER_PROJECT),
             )
         });
         [global, local]
@@ -166,6 +169,11 @@ impl Memory {
             !drop
         });
     }
+}
+
+/// The last `count` entries; entries are kept oldest first.
+fn newest(entries: &[MemoryEntry], count: usize) -> &[MemoryEntry] {
+    &entries[entries.len().saturating_sub(count)..]
 }
 
 fn section(title: &str, entries: &[MemoryEntry]) -> String {
@@ -317,6 +325,27 @@ mod tests {
         memory.update(2, " ");
         assert_eq!(memory.entries.len(), 1);
         assert_eq!(memory.entries[0].text, "uno");
+    }
+
+    /// Up to 80 learnings, about 24,000 characters, went into every request.
+    #[test]
+    fn the_prompt_sends_only_the_newest_learnings() {
+        let mut memory = Memory::default();
+        for n in 0..30 {
+            memory.add(&format!("global {n}"), Source::User, None, 0);
+            memory.add(&format!("repo {n}"), Source::User, REPO, 0);
+        }
+        let section = memory.prompt_section(REPO);
+        assert_eq!(section.matches("- global").count(), PROMPT_GLOBAL);
+        assert_eq!(section.matches("- repo").count(), PROMPT_PER_PROJECT);
+        assert!(
+            section.contains("- global 29")
+                && !section.contains(
+                    "- global 9
+"
+                )
+        );
+        assert_eq!(memory.in_scope(None).len(), 30, "everything stays stored");
     }
 
     #[test]

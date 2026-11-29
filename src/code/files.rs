@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 
 const MAX_READ: usize = 60_000;
+/// Lines one read returns; the model reads further with offset and limit.
+const MAX_LINES: usize = 2000;
 const MAX_MATCHES: usize = 100;
 const MAX_SEARCH_FILE: u64 = 1_000_000;
 const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", "dist"];
@@ -26,6 +28,14 @@ pub fn resolve(root: &Path, relative: &str) -> Result<PathBuf> {
 
 pub fn read(root: &Path, relative: &str) -> Result<String> {
     let text = read_text(root, relative)?;
+    let total = text.lines().count();
+    if total > MAX_LINES {
+        let head: Vec<&str> = text.lines().take(MAX_LINES).collect();
+        return Ok(format!(
+            "{}\n[showing lines 1-{MAX_LINES} of {total}; read the rest with offset and limit]",
+            clip(&head.join("\n"))
+        ));
+    }
     if text.len() <= MAX_READ {
         return Ok(text);
     }
@@ -53,7 +63,7 @@ pub fn read_lines(
     let lines: Vec<&str> = text
         .lines()
         .skip(start - 1)
-        .take(limit.unwrap_or(usize::MAX))
+        .take(limit.unwrap_or(MAX_LINES).min(MAX_LINES))
         .collect();
     let end = start + lines.len() - 1;
     let body = lines.join("\n");
@@ -282,6 +292,36 @@ mod tests {
         assert!(edit(&root, "src/a.txt", "three", "x").is_err());
         edit(&root, "src/a.txt", "one", "zero").unwrap();
         assert_eq!(read(&root, "src/a.txt").unwrap(), "zero two two");
+    }
+
+    /// A whole long file went into the context, up to 60,000 characters.
+    #[test]
+    fn reads_stop_at_2000_lines() {
+        let root = temp_root("long");
+        let text: String = (1..=2500)
+            .map(|n| {
+                format!(
+                    "{n}
+"
+                )
+            })
+            .collect();
+        write(&root, "a.txt", &text).unwrap();
+        let whole = read(&root, "a.txt").unwrap();
+        assert!(
+            whole.ends_with(
+                "2000
+[showing lines 1-2000 of 2500; read the rest with offset and limit]"
+            ),
+            "{}",
+            &whole[whole.len() - 120..]
+        );
+        let part = read_lines(&root, "a.txt", 2, None).unwrap();
+        assert!(part.starts_with(
+            "[lines 2-2001 of 2500]
+2
+"
+        ));
     }
 
     #[test]

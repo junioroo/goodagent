@@ -1,25 +1,29 @@
 use std::path::PathBuf;
 
-use eframe::egui::{self, Id, Margin, RichText, Rounding};
+use eframe::egui::{self, Id};
 
 use super::chat_tree::ChatTree;
 use super::chat_turns::{self, Inline, TurnAction};
 use super::code_plan::{CodePlan, PlanAnswer};
 use super::copy_text;
+use super::dictation;
 use super::diff_view;
 use super::edit_menu;
 use super::keys;
 use super::message_queue::{MessageQueue, QueueAction};
 use super::run::Entry;
 use super::run_controls::{self, Control};
+use super::status::{Flags, Signal, Tracker};
+use super::status_view;
 use super::transcript;
+use super::widgets;
 use crate::chat::{ChatEvent, ChatSession, History};
+use crate::code::todo::Todo;
 use crate::code::{Answer, Approvals, FileChange, Risk};
 use crate::config::Settings;
 use crate::diff::Hunk;
 use crate::goal::Goal;
 use crate::llm::Message;
-use crate::theme;
 use crate::usage::Usage;
 
 /// A streaming conversation where every message can be edited or retried as a new branch.
@@ -54,6 +58,8 @@ pub struct ChatView {
     pub pending: Option<Approval>,
     /// The code plan of the current turn.
     pub plan: Option<CodePlan>,
+    /// Code mode: the model's todo list.
+    pub todos: Vec<Todo>,
     /// Code mode: propose a plan before changing anything.
     pub plan_first: bool,
     /// Code mode: what runs without asking.
@@ -70,6 +76,10 @@ pub struct ChatView {
     sent: Vec<String>,
     /// What the last message was sent with, to send queued ones from `poll`.
     last_send: Option<(Settings, egui::Context)>,
+    /// How many of the latest turns the transcript draws; grows as the user scrolls up.
+    shown_turns: usize,
+    /// What the agent is doing, for the Status tab.
+    tracker: Tracker,
 }
 
 pub struct Approval {
@@ -202,6 +212,11 @@ impl ChatView {
         self.busy
     }
 
+    #[cfg(test)]
+    pub fn set_busy_for_test(&mut self, busy: bool) {
+        self.busy = busy;
+    }
+
     /// The conversation's size at its latest request; 0 before the first one.
     pub fn context_tokens(&self) -> usize {
         self.session.as_ref().map_or(0, ChatSession::context_tokens)
@@ -299,8 +314,54 @@ impl ChatView {
         })
     }
 
+    fn track(&mut self, event: &ChatEvent) {
+        let signal = match event {
+            ChatEvent::Text(_) => Signal::Text,
+            ChatEvent::Thinking(_) => Signal::Thinking,
+            ChatEvent::ToolCall { name, arguments } => Signal::ToolCall { name, arguments },
+            ChatEvent::ToolResult { name, output } => Signal::ToolResult { name, output },
+            ChatEvent::SubAgentReply(text) => Signal::SubAgentReply(text),
+            ChatEvent::Error(text) => Signal::Error(text),
+            ChatEvent::Compacted { .. } => Signal::Compacted,
+            ChatEvent::ResultsCleared(_) => Signal::Note("old tool results cleared".into()),
+            ChatEvent::LimitReached => Signal::Note("stopped at the tool turn limit".into()),
+            _ => return,
+        };
+        self.tracker.observe(signal);
+    }
+
+    /// The Status tab for this conversation.
+    pub fn show_status(&mut self, ui: &mut egui::Ui) {
+        let flags = self.status_flags();
+        let usage = self.usage();
+        status_view::show(ui, &mut self.tracker, &flags, &usage);
+    }
+
+    /// The Status tab's dot: working, and whether an error came since it was last open.
+    pub fn status_badge(&self) -> (bool, bool) {
+        (self.busy, self.tracker.unseen_error)
+    }
+
+    fn status_flags(&self) -> Flags {
+        let waiting = if self.pending.is_some() {
+            Some("your approval")
+        } else if self.awaiting_plan() {
+            Some("you to review the plan")
+        } else {
+            None
+        };
+        Flags {
+            busy: self.busy,
+            paused: self.paused,
+            waiting,
+            checking: self.checking,
+        }
+    }
+
     fn handle(&mut self, event: ChatEvent) -> bool {
+        self.track(&event);
         let entry = match event {
+            ChatEvent::SubAgentReply(_) => return false,
             ChatEvent::Text(text) => return self.append_text(&text),
             ChatEvent::Thinking(text) => return self.append_thinking(&text),
             ChatEvent::Approval {
@@ -332,15 +393,21 @@ impl ChatView {
                 self.changed = true;
                 return false;
             }
-            ChatEvent::StepDone(index) => {
-                if let Some(plan) = &mut self.plan {
-                    plan.mark_done(index);
-                    self.changed = true;
-                }
+            ChatEvent::Todos(todos) => {
+                self.todos = todos;
+                self.changed = true;
                 return false;
             }
             ChatEvent::Message(message) => {
                 self.add_message(message);
+                return false;
+            }
+            ChatEvent::ResultsCleared(ids) => {
+                if let Some(id) = self.live {
+                    self.tree
+                        .clear_results(id, &ids, crate::autocompact::CLEARED);
+                    self.changed = true;
+                }
                 return false;
             }
             ChatEvent::Compacted { summary, kept } => {
@@ -404,6 +471,7 @@ impl ChatView {
         }
         self.pending = None;
         self.plan = self.plan.take().filter(|plan| !plan.awaiting);
+        self.tracker.finished();
         self.busy = false;
         self.streaming = false;
         self.checking = false;
@@ -473,6 +541,7 @@ impl ChatView {
         let place = (self.workspace.clone(), self.project.clone());
         let goal = self.tree.goal().cloned();
         let plan = self.plan.as_ref().and_then(CodePlan::pinned);
+        let todos = self.todos.clone();
         if self
             .session_settings
             .as_ref()
@@ -486,6 +555,7 @@ impl ChatView {
             let session = start(settings, place, ctx);
             session.set_goal(goal);
             session.set_plan(plan);
+            session.set_todos(todos);
             session
         });
         session.set_plan_first(self.plan_first);
@@ -497,7 +567,7 @@ impl ChatView {
     #[cfg(test)]
     fn session_model(&self) -> Option<&str> {
         let settings = self.session_settings.as_ref()?;
-        Some(settings.provider.model.as_str())
+        Some(settings.provider().model.as_str())
     }
 
     /// The conversation up to `parent` as the worker gets it.
@@ -584,7 +654,14 @@ impl ChatView {
             index,
             draw: &mut draw_plan,
         });
-        let action = chat_turns::show(ui, &self.tree, self.busy, &mut self.editing, inline);
+        let action = chat_turns::show(
+            ui,
+            &self.tree,
+            self.busy,
+            &mut self.editing,
+            inline,
+            &mut self.shown_turns,
+        );
         if self.checking {
             transcript::checking(ui);
         } else if let Some(text) = self.spinner() {
@@ -751,38 +828,34 @@ fn input_box(
     draft: &mut String,
     (busy, paused): (bool, bool),
 ) -> InputAction {
-    egui::Frame::none()
-        .fill(theme::surface())
-        .stroke(theme::hairline(theme::border()))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(Margin::symmetric(10.0, 8.0))
+    widgets::input_frame()
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(">").color(theme::accent_text()).strong());
-                // Right to left: the buttons take their width first, the text box fills the rest.
-                let layout = egui::Layout::right_to_left(egui::Align::Center);
-                ui.with_layout(layout, |ui| {
-                    let control = run_controls::show_right_to_left(ui, busy, paused);
-                    let label = if busy || paused { "queue" } else { "send" };
-                    let send = ui.add(theme::primary_button(label)).clicked();
-                    let edit = ui.add(
-                        egui::TextEdit::multiline(draft)
-                            .id(id)
-                            .hint_text("message the model...")
-                            .frame(false)
-                            .desired_rows(1)
-                            .desired_width(ui.available_width()),
-                    );
-                    edit_menu::attach(&edit, draft);
-                    match (send, control) {
-                        (true, _) => InputAction::Send,
-                        (false, Some(control)) => InputAction::Control(control),
-                        (false, None) => InputAction::None,
-                    }
-                })
-                .inner
-            })
-            .inner
+            let edit = ui.add(
+                egui::TextEdit::multiline(draft)
+                    .id(id)
+                    .hint_text("Message the model…")
+                    .frame(false)
+                    .desired_rows(2)
+                    .desired_width(ui.available_width()),
+            );
+            edit_menu::attach(&edit, draft);
+            dictation::attach(ui.ctx(), id, &edit, draft);
+            ui.add_space(4.0);
+            let tip = if busy || paused {
+                "queue (enter)"
+            } else {
+                "send (enter)"
+            };
+            let (send, control) = widgets::input_actions(ui, |ui| {
+                let send = widgets::send_button(ui).on_hover_text(tip).clicked();
+                dictation::mic_button(ui, id);
+                (send, run_controls::show_right_to_left(ui, busy, paused))
+            });
+            match (send, control) {
+                (true, _) => InputAction::Send,
+                (false, Some(control)) => InputAction::Control(control),
+                (false, None) => InputAction::None,
+            }
         })
         .inner
 }
@@ -896,12 +969,12 @@ mod tests {
     #[test]
     fn a_new_model_in_settings_is_used_by_an_open_chat() {
         let mut settings = Settings::default();
-        settings.provider.base_url = "http://127.0.0.1:9".into();
-        settings.provider.model = "old".into();
+        settings.providers[0].base_url = "http://127.0.0.1:9".into();
+        settings.providers[0].model = "old".into();
         let ctx = egui::Context::default();
         let mut view = ChatView::default();
         view.session(&settings, &ctx);
-        settings.provider.model = "new".into();
+        settings.providers[0].model = "new".into();
         view.session(&settings, &ctx);
         assert_eq!(view.session_model(), Some("new"));
     }
@@ -910,7 +983,7 @@ mod tests {
     fn a_paused_chat_holds_its_queue_after_the_reply() {
         let mut settings = Settings::default();
         // Nowhere, in case the queue sends after all.
-        settings.provider.base_url = "http://127.0.0.1:9".into();
+        settings.providers[0].base_url = "http://127.0.0.1:9".into();
         let mut view = ChatView {
             last_send: Some((settings, egui::Context::default())),
             ..ChatView::default()

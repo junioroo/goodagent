@@ -35,6 +35,8 @@ const NEXT_STEP_DELAY: Duration = Duration::from_secs(10);
 
 pub enum ChatEvent {
     Info(String),
+    /// A reply a sub-agent wrote between its tool calls.
+    SubAgentReply(String),
     Text(String),
     Thinking(String),
     ToolCall {
@@ -59,7 +61,10 @@ pub enum ChatEvent {
     Plan(code::plan::Proposal),
     /// A plan approved without asking (vibe mode).
     PlanApproved(code::plan::Proposal),
-    StepDone(usize),
+    /// The code-mode todo list as the model last wrote it.
+    Todos(Vec<code::todo::Todo>),
+    /// Old tool results with these call ids were replaced by `autocompact::CLEARED`.
+    ResultsCleared(Vec<String>),
     /// Older messages were replaced by `summary`; the last `kept` messages follow it.
     Compacted {
         summary: String,
@@ -199,6 +204,11 @@ impl ChatSession {
         self.flags.set_plan(plan);
     }
 
+    /// The todo list, e.g. from a reopened chat; every request carries it.
+    pub fn set_todos(&self, todos: Vec<code::todo::Todo>) {
+        self.flags.set_todos(todos);
+    }
+
     /// Sends `text` as the next message after `history`.
     pub fn send(&self, history: History, text: String) {
         self.cancel.store(false, Ordering::Relaxed);
@@ -295,7 +305,7 @@ fn worker(
         goal,
         out,
     } = channels;
-    let llm = match LlmClient::new(&settings.provider) {
+    let llm = match LlmClient::new(settings.provider()) {
         Ok(llm) => llm,
         Err(err) => return out.emit(ChatEvent::Error(format!("{err:#}"))),
     };
@@ -361,9 +371,10 @@ fn with_system_prompt(
         return history;
     }
     let prompt = format!(
-        "{}\n\n{}",
+        "{}\n\n{}\n\n{}",
         settings.system_prompt,
-        prompts::ASK_WHEN_UNCLEAR
+        prompts::ASK_WHEN_UNCLEAR,
+        prompts::USE_PYTHON
     );
     let prompt = memory::with_learnings(&prompt, project);
     history.insert(0, Message::system(&prompt));
@@ -419,10 +430,9 @@ impl Chat {
         self.turn_start = self.messages.len();
         if let Some(text) = turn.text {
             self.set_first_goal(&text);
-            let text = match self.workspace.as_mut() {
-                Some(workspace) => workspace.start_turn(&text),
-                None => text,
-            };
+            if let Some(workspace) = self.workspace.as_mut() {
+                workspace.start_turn();
+            }
             self.add(Message::user(&text));
         }
         if let Err(err) = self.reply() {
@@ -537,6 +547,7 @@ impl Chat {
     /// Streams the next reply to the UI; an interrupt keeps what came so far.
     fn stream(&self) -> Result<Message> {
         let messages = self.request();
+        self.meter.request_sent();
         self.llm.chat_stream(&messages, &self.specs, |delta| {
             self.out.emit(match delta {
                 StreamDelta::Text(text) => ChatEvent::Text(text),
@@ -697,12 +708,26 @@ impl Chat {
         self.meter.set(tokens, &self.request());
     }
 
-    /// The conversation as sent: with the goal and the latest plan in the system prompt.
+    /// The conversation as sent: the goal, plan, todo list and plan-first note go on the latest
+    /// user message.
     fn request(&self) -> Vec<Message> {
-        let goal = goal::read(&self.goal).map(|goal| goal::note(&goal));
         let plan = self.workspace.as_ref().and_then(Workspace::plan_note);
-        let notes: Vec<String> = goal.into_iter().chain(plan).collect();
+        let turn = self.workspace.as_ref().and_then(Workspace::turn_note);
+        let notes: Vec<String> = self
+            .goal_note()
+            .into_iter()
+            .chain(plan)
+            .chain(turn.map(String::from))
+            .collect();
         pinned::apply(&self.messages, &notes)
+    }
+
+    /// The goal, unless it only repeats the conversation's first message.
+    fn goal_note(&self) -> Option<String> {
+        let goal = goal::read(&self.goal)?;
+        let first = self.messages.iter().find(|m| m.role == "user");
+        let repeats = first.is_some_and(|m| goal::repeats_message(&goal, &m.content));
+        (!repeats).then(|| goal::note(&goal))
     }
 
     /// The conversation's first message sets the goal.
@@ -761,11 +786,27 @@ impl Chat {
         else {
             return;
         };
+        if self.clear_old_results(cut) < limit {
+            return;
+        }
         if let Err(err) = self.compact_at(cut) {
             self.compact_failed = true;
             let error = format!("Autocompact failed: {err:#}");
             self.out.emit(ChatEvent::Error(error));
         }
+    }
+
+    /// Clears long tool results before `cut`, the cheaper step before a summary; returns the
+    /// estimated size after it.
+    fn clear_old_results(&mut self, cut: usize) -> usize {
+        let cleared = autocompact::clear_old_results(&mut self.messages, self.fixed..cut);
+        if !cleared.is_empty() {
+            self.gauge = Gauge::default();
+            let notice = format!("Cleared {} old tool results to save context", cleared.len());
+            self.out.emit(ChatEvent::Info(notice));
+            self.out.emit(ChatEvent::ResultsCleared(cleared));
+        }
+        self.gauge.estimate(&self.messages)
     }
 
     /// Replaces the messages before `cut` (after the fixed ones) with a summary.
@@ -791,6 +832,7 @@ impl Chat {
         toolbox.set_project(self.project());
         self.specs = toolbox.specs.clone();
         if self.workspace.is_some() {
+            self.specs = tools::without_html_tool(std::mem::take(&mut self.specs));
             self.specs.extend(code::specs());
         }
         self.specs.extend(history::specs());
@@ -888,6 +930,10 @@ impl Worker for Chat {
     fn warn(&mut self, text: String) {
         self.out.emit(ChatEvent::Error(text));
     }
+
+    fn replied(&mut self, text: &str) {
+        self.out.emit(ChatEvent::SubAgentReply(text.to_string()));
+    }
 }
 
 /// A message the app sent to keep the model working, not one the user wrote.
@@ -918,7 +964,7 @@ fn wait_answer(
         Request::Changed(change) => return notify(out, ChatEvent::FileChanged(change)),
         Request::Plan(plan) => ChatEvent::Plan(plan),
         Request::PlanApproved(plan) => return notify(out, ChatEvent::PlanApproved(plan)),
-        Request::StepDone(index) => return notify(out, ChatEvent::StepDone(index)),
+        Request::Todos(todos) => return notify(out, ChatEvent::Todos(todos)),
     });
     while !cancel.load(Ordering::Relaxed) {
         match approvals.recv_timeout(APPROVAL_POLL) {

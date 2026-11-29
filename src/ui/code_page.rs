@@ -3,15 +3,16 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, RichText};
 
 use super::approval_card;
+use super::background::{self, Background, Running};
 use super::changes_panel::ChangesPanel;
-use super::chat_store::{CodeState, SavedChat};
+use super::chat_store::{CodeFile, SavedChat};
 use super::chat_tree::ChatTree;
 use super::chat_view::ChatView;
 use super::icons::{self, Icon};
 use super::recent_chats::{Recent, RecentAction};
 use super::scroll;
-use super::sidebar;
 use super::sticky;
+use super::todo_list;
 use crate::code::{self, Approvals, ChangeLog};
 use crate::config::Settings;
 use crate::llm::Message;
@@ -29,6 +30,8 @@ pub struct CodePage {
     error: Option<String>,
     /// A folder picked in the general tab, to open as a new project tab.
     opened: Option<PathBuf>,
+    /// Chats still replying after another one was started or opened.
+    background: Background,
 }
 
 impl CodePage {
@@ -45,6 +48,7 @@ impl CodePage {
             folder,
             error: None,
             opened: None,
+            background: Background::default(),
         }
     }
 
@@ -52,8 +56,9 @@ impl CodePage {
         self.opened.take()
     }
 
-    pub fn is_busy(&self) -> bool {
-        self.view.is_busy()
+    /// The chat on screen or one in the background is replying.
+    pub fn is_working(&self) -> bool {
+        self.view.is_busy() || self.background.is_working()
     }
 
     pub fn context_tokens(&self) -> usize {
@@ -66,6 +71,14 @@ impl CodePage {
 
     pub fn usage(&self) -> crate::usage::Usage {
         self.view.usage()
+    }
+
+    pub fn view_mut(&mut self) -> &mut ChatView {
+        &mut self.view
+    }
+
+    pub fn view(&self) -> &ChatView {
+        &self.view
     }
 
     pub fn goal(&self) -> Option<crate::goal::Goal> {
@@ -104,39 +117,84 @@ impl CodePage {
         if self.view.take_changed() {
             self.save();
         }
+        let recent = &mut self.recent;
+        self.background.poll(|chat| {
+            let code = code_file(&chat.view, chat.log.as_ref());
+            recent.save_to(
+                &chat.path,
+                chat.view.tree(),
+                chat.view.is_busy(),
+                Some(code),
+            );
+        });
     }
 
     /// Saves the conversation with its plan and file changes.
     fn save(&mut self) {
-        let changes = self.log.as_ref().map(|log| log.changes().to_vec());
-        let code = CodeState {
-            plan: self.view.plan.clone(),
-            changes: changes.unwrap_or_default(),
-        };
+        let code = code_file(&self.view, self.log.as_ref());
         self.recent
             .save(self.view.tree(), self.view.is_busy(), Some(code));
     }
 
+    /// A replying chat keeps going in the background, with its change log, instead of
+    /// stopping.
+    fn park(&mut self) {
+        let (Some(path), Some(folder)) = (self.recent.current().cloned(), self.folder.clone())
+        else {
+            return;
+        };
+        if background::mark(&self.view).is_none() {
+            return;
+        }
+        let fresh = self.fresh_view(&folder, ChatTree::default());
+        let view = std::mem::replace(&mut self.view, fresh);
+        let log = self.log.replace(ChangeLog::new(folder));
+        self.changes = ChangesPanel::default();
+        self.background.park(Running { view, path, log });
+    }
+
     /// Opens a saved chat with its file changes and approved plan; a plan still waiting for
     /// approval is dropped, since the model proposes it again when resumed.
-    fn open(&mut self, chat: SavedChat) {
+    fn open(&mut self, chat: SavedChat, path: PathBuf) {
+        self.park();
         self.restart(chat.tree);
+        self.recent.set_current(path);
         let code = chat.code.unwrap_or_default();
         self.log = self
             .folder
             .clone()
             .map(|folder| ChangeLog::with_changes(folder, code.changes));
         self.view.plan = code.plan.filter(|plan| !plan.awaiting);
+        self.view.todos = code.todos;
     }
 
-    pub fn show_sidebar(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+    /// Brings a chat replying in the background back on screen.
+    fn switch_to(&mut self, path: PathBuf) {
+        self.park();
+        if let Some(chat) = self.background.take(&path) {
+            self.view = chat.view;
+            self.log = chat.log;
+            self.changes = ChangesPanel::default();
+            self.recent.set_current(path);
+        }
+    }
+
+    /// A blank chat in the same folder; the next save goes to a new file. A replying chat
+    /// keeps going.
+    pub fn start_new(&mut self) {
+        self.park();
+        self.recent.start_new();
+        self.restart(ChatTree::default());
+    }
+
+    pub fn show_sidebar(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
             .drag_to_scroll(false)
             .auto_shrink([false, false])
-            .show(ui, |ui| self.sidebar_contents(ui, settings));
+            .show(ui, |ui| self.sidebar_contents(ui));
     }
 
-    fn sidebar_contents(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+    fn sidebar_contents(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "project", |ui| {
             let title = self.folder_title();
             let header = |ui: &mut egui::Ui| {
@@ -146,7 +204,7 @@ impl CodePage {
             // Collapsed to save space once a folder is chosen.
             let shape = (self.folder.is_none(), theme::panel());
             sticky::collapsing(ui, id, shape, header, |ui| {
-                self.project_controls(ui, settings);
+                self.project_controls(ui);
             });
         });
         if let Some(error) = &self.error {
@@ -157,7 +215,6 @@ impl CodePage {
             plan.show_status(ui);
             ui.add_space(8.0);
         }
-        self.show_changes(ui);
         if self.folder.is_some() {
             self.show_recent(ui);
             ui.add_space(8.0);
@@ -175,78 +232,41 @@ impl CodePage {
         }
     }
 
-    fn project_controls(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+    fn project_controls(&mut self, ui: &mut egui::Ui) {
         if let Some(folder) = &self.folder {
             ui.add(egui::Label::new(theme::muted(folder.display().to_string()).small()).wrap());
         }
         ui.add_space(6.0);
-        let idle = !self.view.is_busy();
         ui.horizontal_wrapped(|ui| {
             let open = egui::Button::new("open a folder as a project");
             if self.folder.is_none() && ui.add(open).clicked() {
                 self.opened = rfd::FileDialog::new().pick_folder();
             }
-            let can_clear = idle && self.folder.is_some() && !self.view.is_empty();
-            if ui
-                .add_enabled(can_clear, egui::Button::new("new chat"))
-                .clicked()
-            {
-                self.recent.start_new();
-                self.restart(ChatTree::default());
-            }
         });
         ui.checkbox(&mut self.view.plan_first, "plan before changes");
-        self.approval_mode(ui, settings);
         ui.add_space(6.0);
         ui.label(
             theme::muted(
                 "The model can read and search files freely. File changes and commands ask \
                  first (in auto mode only commands with risk above none do). Every file change \
-                 is listed under changed files with its diff and can be rolled back. Switching \
+                 is listed in the right sidebar's Changes tab with its diff and can be rolled back. Switching \
                  branches only changes the conversation; files stay as they are on disk.",
             )
             .small(),
         );
     }
 
-    /// manual: every change asks. auto: file changes and risk-none commands run on their own.
-    /// vibe: everything runs and plans are approved on their own.
-    fn approval_mode(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
-        ui.add_space(6.0);
-        let current = settings.code_approvals();
-        let names = Approvals::ALL.map(Approvals::name);
-        let selected = Approvals::ALL.iter().position(|a| *a == current);
-        if let Some(index) = sidebar::segmented(ui, &names, selected.unwrap_or(0)) {
-            settings.set_code_approvals(Approvals::ALL[index]);
-            self.view.set_approvals(Approvals::ALL[index]);
-            self.error = settings
-                .save()
-                .err()
-                .map(|err| format!("Could not save the mode: {err:#}"));
-        }
-        let hint = match settings.code_approvals() {
-            Approvals::Manual => theme::muted("every file change and command asks first"),
-            Approvals::Auto => {
-                theme::muted("file changes and risk-none commands run without asking")
-            }
-            Approvals::Vibe => RichText::new(
-                "everything runs without asking, risky commands included, and plans are \
-                 approved as proposed",
-            )
-            .color(theme::red()),
-        };
-        ui.label(hint.small());
-    }
-
-    /// Rolled back files are reported to the model with the next message.
-    fn show_changes(&mut self, ui: &mut egui::Ui) {
+    /// The right sidebar's Changes tab; rolled back files are reported to the model with the
+    /// next message.
+    pub fn show_changes(&mut self, ui: &mut egui::Ui) {
         let Some(log) = &mut self.log else {
+            ui.label(theme::muted("Open a folder to track file changes.").small());
             return;
         };
-        let restored = self.changes.show(ui, log, !self.view.is_busy());
-        if !log.is_empty() || !restored.is_empty() {
-            ui.add_space(8.0);
+        if log.is_empty() {
+            ui.label(theme::muted("No files changed yet.").small());
         }
+        let restored = self.changes.show(ui, log, !self.view.is_busy());
         if !restored.is_empty() {
             self.view.add_note(format!(
                 "The user rolled back your changes to {}; they are back to how they were before this chat.",
@@ -257,11 +277,11 @@ impl CodePage {
     }
 
     fn show_recent(&mut self, ui: &mut egui::Ui) {
-        match self.recent.show(ui, !self.view.is_busy()) {
-            Some(RecentAction::Open(chat)) => self.open(*chat),
-            Some(RecentAction::DeletedCurrent | RecentAction::New) => {
-                self.restart(ChatTree::default())
-            }
+        let marks = background::marks_with(&self.background, self.recent.current(), &self.view);
+        match self.recent.show(ui, &marks) {
+            Some(RecentAction::Open(chat, path)) => self.open(*chat, path),
+            Some(RecentAction::Switch(path)) => self.switch_to(path),
+            Some(RecentAction::DeletedCurrent) => self.restart(ChatTree::default()),
             None => {}
         }
     }
@@ -283,6 +303,10 @@ impl CodePage {
     }
 
     fn show_composer(&mut self, ui: &mut egui::Ui, settings: &Settings) {
+        if todo_list::visible(&self.view.todos, self.view.is_busy()) {
+            todo_list::show(ui, &self.view.todos);
+            ui.add_space(8.0);
+        }
         if let Some(approval) = &self.view.pending {
             if let Some(approved) = approval_card::show(ui, approval) {
                 self.view.answer(approved);
@@ -312,12 +336,26 @@ impl CodePage {
     fn restart(&mut self, tree: ChatTree) {
         self.log = self.folder.clone().map(ChangeLog::new);
         self.changes = ChangesPanel::default();
-        if let Some(folder) = &self.folder {
-            let (plan_first, approvals) = (self.view.plan_first, self.view.approvals());
-            self.view = new_view(folder).with_tree(tree);
-            self.view.plan_first = plan_first;
-            self.view.set_approvals(approvals);
+        if let Some(folder) = self.folder.clone() {
+            self.view = self.fresh_view(&folder, tree);
         }
+    }
+
+    /// A view on `tree` with the plan-first and approvals settings of the one on screen.
+    fn fresh_view(&self, folder: &Path, tree: ChatTree) -> ChatView {
+        let mut view = new_view(folder).with_tree(tree);
+        view.plan_first = self.view.plan_first;
+        view.set_approvals(self.view.approvals());
+        view
+    }
+}
+
+/// What a code chat saves besides its messages.
+fn code_file<'a>(view: &'a ChatView, log: Option<&'a ChangeLog>) -> CodeFile<'a> {
+    CodeFile {
+        plan: view.plan.as_ref(),
+        changes: log.map_or(&[], |log| log.changes()),
+        todos: &view.todos,
     }
 }
 
@@ -343,4 +381,56 @@ fn welcome(ui: &mut egui::Ui, has_folder: bool) {
         "Choose a project folder in the sidebar to start."
     };
     ui.label(theme::muted(text));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// True when egui still asks for frames after a few idle ones.
+    fn keeps_redrawing(mut draw: impl FnMut(&egui::Context)) -> bool {
+        let ctx = egui::Context::default();
+        for _ in 0..6 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| draw(ctx));
+        }
+        ctx.has_requested_repaint()
+    }
+
+    fn page() -> CodePage {
+        let folder = std::env::temp_dir();
+        let view = ChatView::for_code(vec![Message::system("test")], folder.clone());
+        CodePage {
+            view,
+            folder: Some(folder.clone()),
+            recent: Recent::empty("code"),
+            log: Some(ChangeLog::new(folder)),
+            changes: ChangesPanel::default(),
+            error: None,
+            opened: None,
+            background: Background::default(),
+        }
+    }
+
+    #[test]
+    fn an_idle_code_page_stops_redrawing() {
+        let mut page = page();
+        let settings = Settings::default();
+        assert!(!keeps_redrawing(|ctx| page.show(ctx, &settings)), "main");
+        assert!(
+            !keeps_redrawing(|ctx| {
+                egui::SidePanel::left("l").show(ctx, |ui| page.sidebar_contents(ui));
+            }),
+            "sidebar"
+        );
+        assert!(
+            !keeps_redrawing(|ctx| {
+                egui::SidePanel::right("r").show(ctx, |ui| page.show_changes(ui));
+            }),
+            "changes"
+        );
+        assert!(
+            !page.view.take_changed(),
+            "idle frames mark the chat as changed"
+        );
+    }
 }

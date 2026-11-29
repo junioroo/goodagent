@@ -1,7 +1,9 @@
-use eframe::egui::{self, Id, Margin, RichText, Rounding};
+use eframe::egui::{self, Id};
 
+use super::dictation;
 use super::edit_menu;
 use super::keys;
+use super::widgets;
 use crate::agent::Task;
 use crate::theme;
 
@@ -31,7 +33,7 @@ impl Composer {
     }
 
     fn show_input_box(&mut self, ui: &mut egui::Ui) {
-        box_frame().show(ui, |ui| {
+        widgets::input_frame().show(ui, |ui| {
             let edit = ui.add(
                 egui::TextEdit::multiline(&mut self.input)
                     .hint_text("input text: context, data, notes...")
@@ -44,27 +46,24 @@ impl Composer {
         ui.add_space(6.0);
     }
 
+    /// The goal on top, the setting pills and the plan button under it.
     fn show_goal_box(&mut self, ui: &mut egui::Ui) -> bool {
-        box_frame()
+        widgets::input_frame()
             .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.label(RichText::new(">").color(theme::accent_text()).strong());
-                    let id = Id::new("goal_input");
-                    // Enter submits; Shift+Enter is left to the text box as a new line.
-                    let focused = ui.memory(|m| m.has_focus(id));
-                    let entered = focused && ui.input_mut(keys::take_submit);
-                    // Right to left: the button takes its width first, the text box the rest.
-                    let layout = egui::Layout::right_to_left(egui::Align::Min);
-                    let clicked = ui
-                        .with_layout(layout, |ui| {
-                            let clicked = ui.add(theme::primary_button("plan")).clicked();
-                            self.goal_text(ui, id);
-                            clicked
-                        })
-                        .inner;
-                    entered || clicked
-                })
-                .inner
+                let id = Id::new("goal_input");
+                // Enter submits; Shift+Enter is left to the text box as a new line.
+                let focused = ui.memory(|m| m.has_focus(id));
+                let entered = focused && ui.input_mut(keys::take_submit);
+                self.goal_text(ui, id);
+                ui.add_space(4.0);
+                let clicked = widgets::input_actions(ui, |ui| {
+                    let send = widgets::send_button(ui)
+                        .on_hover_text("plan (enter)")
+                        .clicked();
+                    dictation::mic_button(ui, id);
+                    send
+                });
+                entered || clicked
             })
             .inner
     }
@@ -79,12 +78,13 @@ impl Composer {
                 let edit = ui.add(
                     egui::TextEdit::multiline(&mut self.goal)
                         .id(id)
-                        .hint_text("describe a goal...")
+                        .hint_text("Describe a goal…")
                         .frame(false)
-                        .desired_rows(1)
+                        .desired_rows(2)
                         .desired_width(width),
                 );
                 edit_menu::attach(&edit, &mut self.goal);
+                dictation::attach(ui.ctx(), id, &edit, &mut self.goal);
             });
     }
 
@@ -113,14 +113,6 @@ impl Composer {
             input: self.input.clone(),
         }
     }
-}
-
-fn box_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(theme::surface())
-        .stroke(theme::hairline(theme::border()))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(Margin::symmetric(10.0, 8.0))
 }
 
 #[cfg(test)]

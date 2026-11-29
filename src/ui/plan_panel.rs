@@ -4,6 +4,7 @@ use super::edit_menu;
 use super::file_manager;
 use super::icons::{self, Icon};
 use super::run::{Phase, Run};
+use super::widgets;
 use crate::plan::{Plan, Step, StepStatus};
 use crate::theme;
 
@@ -46,16 +47,8 @@ pub fn show(ui: &mut egui::Ui, run: &mut Run) -> Option<PlanAction> {
             ui.separator();
             log_footer(ui, run);
         });
-    let can_start_new = !run.is_busy() && run.phase != Phase::Idle;
-    if ui
-        .add_enabled(can_start_new, egui::Button::new("+ new run"))
-        .clicked()
-    {
-        return Some(PlanAction::Reset);
-    }
-    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("PLAN").color(theme::accent_text()).strong());
+        ui.label(RichText::new("Plan").color(theme::text()).strong());
         ui.label(theme::muted(phase_label(run.phase)).small());
     });
     ui.add_space(4.0);
@@ -63,7 +56,7 @@ pub fn show(ui: &mut egui::Ui, run: &mut Run) -> Option<PlanAction> {
         ui.label(theme::muted(empty_hint(run.phase)));
         return None;
     }
-    summary(ui, run);
+    let open = summary(ui, run);
     ui.add_space(10.0);
     let action = controls(ui, run.phase, run.can_resume(), run.can_continue());
     let editable = matches!(run.phase, Phase::Editing | Phase::Running | Phase::Waiting);
@@ -71,7 +64,12 @@ pub fn show(ui: &mut egui::Ui, run: &mut Run) -> Option<PlanAction> {
         ui.add_space(4.0);
         ui.checkbox(&mut run.auto_retry, theme::muted("auto retry failed steps"));
     }
-    ui.add_space(12.0);
+    if !open {
+        return action;
+    }
+    ui.add_space(8.0);
+    description(ui, run);
+    ui.add_space(8.0);
     let modes = Modes {
         editable,
         reviewing: run.phase == Phase::Editing,
@@ -87,13 +85,19 @@ pub fn show(ui: &mut egui::Ui, run: &mut Run) -> Option<PlanAction> {
     step_action.or(action)
 }
 
-/// Plan title, description and how many steps are finished, with a progress bar.
-fn summary(ui: &mut egui::Ui, run: &mut Run) {
-    if run.phase == Phase::Editing {
+/// The title (editable while the plan waits for approval) and how many steps are finished;
+/// returns whether the description and steps show. They always do during review.
+fn summary(ui: &mut egui::Ui, run: &mut Run) -> bool {
+    let open = if run.phase == Phase::Editing {
         edit_heading(ui, run);
+        true
     } else {
-        heading(ui, run);
-    }
+        let title = match run.plan_title.trim() {
+            "" => "Plan steps",
+            title => title,
+        };
+        widgets::disclosure(ui, ui.id().with("plan_details"), title)
+    };
     let total = run.plan.steps.len();
     let done = run
         .plan
@@ -102,21 +106,14 @@ fn summary(ui: &mut egui::Ui, run: &mut Run) {
         .filter(|s| matches!(s.status, StepStatus::Done | StepStatus::Skipped))
         .count();
     ui.label(theme::muted(format!("{done} of {total} steps finished")).small());
-    let bar = egui::ProgressBar::new(done as f32 / total as f32)
-        .desired_height(4.0)
-        .fill(theme::accent_text());
-    ui.add(bar);
+    open
 }
 
-fn heading(ui: &mut egui::Ui, run: &Run) {
-    if !run.plan_title.trim().is_empty() {
-        let title = RichText::new(run.plan_title.trim())
-            .color(theme::text())
-            .strong();
-        ui.add(Label::new(title).wrap());
-    }
-    if !run.plan_description.trim().is_empty() {
-        ui.add(Label::new(theme::muted(run.plan_description.trim())).wrap());
+/// The description in small, faded text, under the title once expanded.
+fn description(ui: &mut egui::Ui, run: &Run) {
+    if run.phase != Phase::Editing && !run.plan_description.trim().is_empty() {
+        let text = theme::muted(run.plan_description.trim()).small();
+        ui.add(Label::new(text).wrap());
     }
 }
 
@@ -478,12 +475,15 @@ fn apply(plan: &mut Plan, op: EditOp) {
     }
 }
 
+/// Small and faded, except steps that need attention: running, waiting or failed.
 fn step_text(step: &Step) -> RichText {
-    let text = RichText::new(&step.text);
+    let text = RichText::new(&step.text).small();
     match step.status {
-        StepStatus::Done => text.color(theme::muted_color()),
+        StepStatus::InProgress | StepStatus::Waiting | StepStatus::Failed => {
+            text.color(theme::text())
+        }
         StepStatus::Skipped => text.color(theme::muted_color()).strikethrough(),
-        _ => text,
+        StepStatus::Pending | StepStatus::Done => text.color(theme::muted_color()),
     }
 }
 
@@ -518,5 +518,34 @@ fn empty_hint(phase: Phase) -> &'static str {
         Phase::Planning => "Drafting plan options...",
         Phase::Choosing => "Pick one of the options to edit it here.",
         _ => "No plan yet. Describe a goal below.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::PlanOption;
+
+    /// The sidebar showed the description and every step, which was too much at a glance.
+    #[test]
+    fn a_running_plan_shows_its_title_and_progress_until_expanded() {
+        let option = PlanOption {
+            title: "Plan A".into(),
+            description: String::new(),
+            steps: vec!["search the docs".into(), "write the answer".into()],
+        };
+        let mut run = Run::default();
+        run.plan = Plan::from_option(&option);
+        run.plan_title = "Plan A".into();
+        run.plan_description = "Search first.".into();
+        run.plan.steps[0].status = StepStatus::Done;
+        run.phase = Phase::Running;
+        let painted = crate::ui::sidebar::tests::painted_text(|ui| {
+            show(ui, &mut run);
+        });
+        assert!(painted.contains("Plan A"), "{painted}");
+        assert!(painted.contains("1 of 2 steps finished"), "{painted}");
+        assert!(!painted.contains("search the docs"), "{painted}");
+        assert!(!painted.contains("Search first."), "{painted}");
     }
 }

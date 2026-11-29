@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3", default-features = false }
+cpal = "0.15"
 dirs = "5"
 eframe = "0.29"
 egui_commonmark = { version = "0.18", features = ["better_syntax_highlighting"] }

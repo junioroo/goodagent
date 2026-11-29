@@ -2,11 +2,9 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use super::edit_menu;
-use super::icons::{self, Icon};
-use super::plan_panel::status_style;
+use super::widgets;
 use crate::code::plan::{Pinned, Proposal};
 use crate::code::PlanReview;
-use crate::plan::StepStatus;
 use crate::theme;
 
 /// The plan the model proposed in code mode; editable until approved.
@@ -18,7 +16,6 @@ pub struct CodePlan {
     #[serde(default)]
     pub description: String,
     pub steps: Vec<String>,
-    pub done: Vec<bool>,
     pub awaiting: bool,
     /// Where the card shows in the chat: the turn and the index of its entry list.
     #[serde(default)]
@@ -40,7 +37,6 @@ impl CodePlan {
         Self {
             title: plan.title,
             description: plan.description,
-            done: vec![false; plan.steps.len()],
             notes: vec![None; plan.steps.len()],
             steps: plan.steps,
             awaiting: true,
@@ -62,20 +58,12 @@ impl CodePlan {
             title: self.title.clone(),
             description: self.description.clone(),
             steps: self.steps.clone(),
-            done: self.done.clone(),
         })
-    }
-
-    pub fn mark_done(&mut self, index: usize) {
-        if let Some(done) = self.done.get_mut(index) {
-            *done = true;
-        }
     }
 
     /// Approved steps, edited by the user; blank ones are dropped.
     fn approve(&mut self) -> PlanAnswer {
         let review = self.review(String::new());
-        self.done = vec![false; self.steps.len()];
         self.awaiting = false;
         PlanAnswer::Approve(review)
     }
@@ -120,52 +108,39 @@ impl CodePlan {
         answer
     }
 
-    /// Status-only view for the sidebar, styled like an agent run's plan.
+    /// Read-only view for the sidebar; progress shows in the todo list.
     pub fn show_status(&self, ui: &mut egui::Ui) {
         theme::section(ui, "plan", |ui| {
-            let total = self.steps.len().max(1);
-            let finished = self.done.iter().filter(|d| **d).count();
-            let progress = if self.awaiting {
-                "waiting for approval".to_string()
-            } else {
-                format!("{finished} of {} steps finished", self.steps.len())
+            let title = match self.title.trim() {
+                "" => "Approved plan",
+                title => title,
             };
-            self.header(ui);
-            ui.label(theme::muted(progress).small());
-            let bar = egui::ProgressBar::new(finished as f32 / total as f32)
-                .desired_height(4.0)
-                .fill(theme::accent_text());
-            ui.add(bar);
-            ui.add_space(6.0);
-            for index in 0..self.steps.len() {
-                self.status_row(ui, index);
+            let open = widgets::disclosure(ui, ui.id().with("plan_details"), title);
+            ui.label(theme::muted(self.state_label()).small());
+            if open {
+                self.details(ui);
             }
         });
     }
 
-    fn status_row(&self, ui: &mut egui::Ui, index: usize) {
-        let (icon, color, status) = status_style(self.status(index), false);
-        ui.horizontal_top(|ui| {
-            icons::show(ui, icon, icons::SMALL, color);
-            ui.vertical(|ui| {
-                ui.add(egui::Label::new(self.steps[index].as_str()).wrap());
-                let label = format!("{}. {status}", index + 1);
-                ui.label(egui::RichText::new(label).color(color).small());
-            });
-        });
+    /// The description and steps in small, faded text, under the sidebar title.
+    fn details(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
+        if !self.description.trim().is_empty() {
+            ui.add(egui::Label::new(theme::muted(self.description.trim()).small()).wrap());
+            ui.add_space(4.0);
+        }
+        for (index, step) in self.steps.iter().enumerate() {
+            let text = theme::muted(format!("{}. {step}", index + 1)).small();
+            ui.add(egui::Label::new(text).wrap());
+        }
     }
 
-    /// Done steps, then the first open one is next once the plan is approved.
-    fn status(&self, index: usize) -> StepStatus {
-        if self.done.get(index) == Some(&true) {
-            return StepStatus::Done;
-        }
-        let next = self.done.iter().position(|done| !done);
-        if !self.awaiting && next == Some(index) {
-            StepStatus::InProgress
+    fn state_label(&self) -> &'static str {
+        if self.awaiting {
+            "waiting for approval"
         } else {
-            StepStatus::Pending
+            "approved · progress is in the todo list"
         }
     }
 
@@ -203,17 +178,11 @@ impl CodePlan {
 
     fn progress_view(&self, ui: &mut egui::Ui) {
         self.header(ui);
-        let finished = self.done.iter().filter(|d| **d).count();
-        ui.label(theme::muted(format!("{finished} of {} steps done", self.steps.len())).small());
+        ui.label(theme::muted(self.state_label()).small());
         for (index, step) in self.steps.iter().enumerate() {
-            let (icon, color) = if self.done[index] {
-                (Icon::Check, theme::green())
-            } else {
-                (Icon::Circle, theme::muted_color())
-            };
             ui.horizontal_top(|ui| {
-                icons::show(ui, icon, icons::SMALL, color);
-                ui.add(egui::Label::new(format!("{}. {step}", index + 1)).wrap());
+                ui.label(theme::muted(format!("{}.", index + 1)));
+                ui.add(egui::Label::new(step.as_str()).wrap());
             });
         }
     }
@@ -320,12 +289,24 @@ mod tests {
         assert!(widths[4] <= 330.0, "panel grew: {widths:?}");
     }
 
+    /// The sidebar showed the description and every step, which was too much at a glance.
     #[test]
-    fn approve_drops_blank_steps_and_resets_progress() {
+    fn the_sidebar_plan_shows_only_its_title_until_expanded() {
+        let mut plan = plan(&["edit src/auth.rs"]);
+        plan.title = "Locking".into();
+        plan.description = "Lock after 5 tries.".into();
+        plan.awaiting = false;
+        let painted = crate::ui::sidebar::tests::painted_text(|ui| plan.show_status(ui));
+        assert!(painted.contains("Locking"), "{painted}");
+        assert!(!painted.contains("edit src/auth.rs"), "{painted}");
+        assert!(!painted.contains("Lock after 5 tries."), "{painted}");
+    }
+
+    #[test]
+    fn approve_drops_blank_steps() {
         let mut plan = plan(&["a", " ", "b"]);
         plan.notes[1] = Some("dropped".into());
         plan.notes[2] = Some("keep".into());
-        plan.mark_done(0);
         match plan.approve() {
             PlanAnswer::Approve(review) => {
                 assert_eq!(review.steps, vec!["a", "b"]);
@@ -333,24 +314,14 @@ mod tests {
             }
             _ => panic!("expected approval"),
         }
-        assert_eq!(plan.done, vec![false, false]);
-        plan.mark_done(1);
-        plan.mark_done(9);
-        assert_eq!(plan.done, vec![false, true]);
+        assert!(!plan.awaiting);
+        assert_eq!(plan.pinned().unwrap().steps, vec!["a", "b"]);
     }
 
     #[test]
-    fn sidebar_status_marks_done_and_the_step_in_progress() {
+    fn long_steps_do_not_widen_the_sidebar_status() {
         let mut plan = plan(&["a", "b", "c"]);
-        assert!(
-            plan.status(0) == StepStatus::Pending,
-            "nothing runs before approval"
-        );
         plan.awaiting = false;
-        plan.mark_done(0);
-        assert!(plan.status(0) == StepStatus::Done);
-        assert!(plan.status(1) == StepStatus::InProgress);
-        assert!(plan.status(2) == StepStatus::Pending);
         let long = "src/some/really/long/path/without_spaces_at_all_here.rs".repeat(3);
         plan.steps[2] = long;
         let widths = crate::ui::sidebar::tests::panel_widths(5, |ui| plan.show_status(ui));
