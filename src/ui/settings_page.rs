@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -7,8 +8,12 @@ use eframe::egui;
 use super::dictation;
 use super::edit_menu;
 use super::icons::Icon;
+use super::mcp_import_view::{transport_name, McpImport};
+use super::tools_tab::ToolsTab;
 use super::widgets;
-use crate::config::{EnvVar, McpServerConfig, ProviderSettings, Settings, SpeechSettings};
+use crate::config::{
+    EnvVar, McpServerConfig, McpTransport, ProviderSettings, Settings, SpeechSettings,
+};
 use crate::theme::{FontChoice, ThemeChoice};
 use crate::{llm, mcp, theme};
 
@@ -40,16 +45,18 @@ enum Section {
     Model,
     Appearance,
     Agent,
+    Tools,
     Context,
     Speech,
     Mcp,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    const ALL: [Section; 7] = [
         Section::Model,
         Section::Appearance,
         Section::Agent,
+        Section::Tools,
         Section::Context,
         Section::Speech,
         Section::Mcp,
@@ -60,6 +67,7 @@ impl Section {
             Section::Model => "Providers",
             Section::Appearance => "Appearance",
             Section::Agent => "Agent",
+            Section::Tools => "Tools",
             Section::Context => "Context",
             Section::Speech => "Speech",
             Section::Mcp => "MCP servers",
@@ -74,12 +82,19 @@ impl Section {
             }
             Section::Appearance => "Theme and font. Changes show right away.",
             Section::Agent => "How plans and steps run, and what every request starts with.",
+            Section::Tools => {
+                "The tools each mode may use. Open chats switch on their next message; turning \
+                 off propose_plan also turns off plan before changes in code mode."
+            }
             Section::Context => "When older messages are summarized to keep within the context.",
             Section::Speech => {
                 "Speech to text for the mic button and Ctrl+Space, with NVIDIA's Nemotron ASR \
                  running on this machine through NeMo-Speech.cpp."
             }
-            Section::Mcp => "Tool servers started over stdio. Test one to list its tools.",
+            Section::Mcp => {
+                "Local programs over stdio or remote servers over HTTP. Import the ones set up in \
+                 other apps, and test one to list its tools."
+            }
         }
     }
 }
@@ -94,6 +109,8 @@ pub struct SettingsPage {
     mcp_status: HashMap<usize, String>,
     tx: Sender<Probe>,
     rx: Receiver<Probe>,
+    tools: ToolsTab,
+    import: McpImport,
 }
 
 impl SettingsPage {
@@ -107,6 +124,8 @@ impl SettingsPage {
             mcp_status: HashMap::new(),
             tx,
             rx,
+            tools: ToolsTab::default(),
+            import: McpImport::default(),
         }
     }
 
@@ -170,7 +189,8 @@ impl SettingsPage {
                 } else {
                     widgets::page_title(ui, self.section.label(), self.section.about());
                     match self.section {
-                        Section::Mcp => self.show_mcp_servers(ui, &mut settings.mcp_servers),
+                        Section::Mcp => self.show_mcp(ui, settings),
+                        Section::Tools => self.tools.show(ui, settings),
                         section => self.show_section(ui, section, settings),
                     }
                 }
@@ -187,7 +207,18 @@ impl SettingsPage {
             Section::Agent => show_agent_options(ui, settings),
             Section::Context => show_context(ui, settings),
             Section::Speech => show_speech(ui, &mut settings.speech),
+            Section::Tools => self.tools_link(ui),
             Section::Mcp => self.mcp_link(ui),
+        }
+    }
+
+    /// In search results, the tool grid shows as one row that opens its section.
+    fn tools_link(&mut self, ui: &mut egui::Ui) {
+        let hint = "Turn tools on or off for Chat, Code and Agent, MCP tools included";
+        let open = row(ui, "Tools", hint, |ui| ui.button("Open").clicked());
+        if open == Some(true) {
+            self.section = Section::Tools;
+            self.query.clear();
         }
     }
 
@@ -358,6 +389,17 @@ impl SettingsPage {
         }
         let edit = ui.add(egui::TextEdit::singleline(&mut provider.model).desired_width(200.0));
         edit_menu::attach(&edit, &mut provider.model);
+    }
+
+    /// Import from other apps, then the servers.
+    fn show_mcp(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+        let projects: Vec<PathBuf> = settings
+            .projects
+            .iter()
+            .map(|p| PathBuf::from(&p.folder))
+            .collect();
+        self.import.show(ui, &mut settings.mcp_servers, &projects);
+        self.show_mcp_servers(ui, &mut settings.mcp_servers);
     }
 
     fn show_mcp_servers(&mut self, ui: &mut egui::Ui, servers: &mut Vec<McpServerConfig>) {
@@ -751,21 +793,56 @@ fn show_server(
             ui.label(theme::muted(status).small());
         }
         ui.add_space(6.0);
-        ui.label(theme::caption("Command"));
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut server.command)
-                .hint_text("npx, uvx, python, path/to/server.exe")
-                .desired_width(f32::INFINITY),
-        );
-        edit_menu::attach(&edit, &mut server.command);
+        ui.horizontal(|ui| {
+            ui.label(theme::caption("Connection"));
+            let transports = [McpTransport::Stdio, McpTransport::Http, McpTransport::Sse];
+            combo(
+                ui,
+                "transport",
+                &mut server.transport,
+                &transports,
+                transport_name,
+            );
+        });
         ui.add_space(6.0);
-        ui.label(theme::caption("Arguments"));
-        edit_args(ui, &mut server.args);
-        ui.add_space(6.0);
-        ui.label(theme::caption("Environment"));
-        edit_env(ui, &mut server.env);
+        match server.transport {
+            McpTransport::Stdio => local_fields(ui, server),
+            McpTransport::Http | McpTransport::Sse => remote_fields(ui, server),
+        }
     });
     action
+}
+
+/// A local server: its program, arguments and environment.
+fn local_fields(ui: &mut egui::Ui, server: &mut McpServerConfig) {
+    ui.label(theme::caption("Command"));
+    let edit = ui.add(
+        egui::TextEdit::singleline(&mut server.command)
+            .hint_text("npx, uvx, python, path/to/server.exe")
+            .desired_width(f32::INFINITY),
+    );
+    edit_menu::attach(&edit, &mut server.command);
+    ui.add_space(6.0);
+    ui.label(theme::caption("Arguments"));
+    edit_args(ui, &mut server.args);
+    ui.add_space(6.0);
+    ui.label(theme::caption("Environment"));
+    edit_env(ui, &mut server.env, "KEY", "+ variable");
+}
+
+/// A remote server: its URL and headers; `${NAME}` in either is filled from the environment.
+fn remote_fields(ui: &mut egui::Ui, server: &mut McpServerConfig) {
+    ui.label(theme::caption("URL"));
+    let edit = ui.add(
+        egui::TextEdit::singleline(&mut server.url)
+            .hint_text("https://example.com/mcp")
+            .desired_width(f32::INFINITY),
+    );
+    edit_menu::attach(&edit, &mut server.url);
+    ui.add_space(6.0);
+    ui.label(theme::caption("Headers"));
+    edit_env(ui, &mut server.headers, "Header-Name", "+ header");
+    ui.label(theme::muted("${NAME} in the URL or a value is filled from the environment.").small());
 }
 
 fn edit_args(ui: &mut egui::Ui, args: &mut Vec<String>) {
@@ -787,13 +864,14 @@ fn edit_args(ui: &mut egui::Ui, args: &mut Vec<String>) {
     }
 }
 
-fn edit_env(ui: &mut egui::Ui, env: &mut Vec<EnvVar>) {
+/// Name = value rows, e.g. environment variables or headers.
+fn edit_env(ui: &mut egui::Ui, env: &mut Vec<EnvVar>, key_hint: &str, add_label: &str) {
     let mut removed = None;
     for (index, var) in env.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut var.key)
-                    .hint_text("KEY")
+                    .hint_text(key_hint)
                     .desired_width(160.0),
             );
             edit_menu::attach(&edit, &mut var.key);
@@ -808,7 +886,7 @@ fn edit_env(ui: &mut egui::Ui, env: &mut Vec<EnvVar>) {
     if let Some(index) = removed {
         env.remove(index);
     }
-    if ui.small_button("+ variable").clicked() {
+    if ui.small_button(add_label).clicked() {
         env.push(EnvVar::default());
     }
 }
@@ -854,7 +932,7 @@ mod tests {
             3,
             "context rows mention tokens in their hints"
         );
-        assert_eq!(results("mcp"), 1);
+        assert_eq!(results("mcp"), 2, "the MCP servers and Tools rows");
         assert_eq!(results("nothing like this"), 0);
     }
 }

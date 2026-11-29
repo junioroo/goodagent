@@ -10,8 +10,8 @@ use crate::memory::{self, Source};
 use crate::{python, web};
 
 const MAX_TOOL_NAME: usize = 64;
-const STRIP_HTML: &str = "strip_html";
-const REMEMBER: &str = "remember";
+pub const STRIP_HTML: &str = "strip_html";
+pub const REMEMBER: &str = "remember";
 const STRIPPED_NOTE: &str = "[HTML converted to plain text]
 ";
 
@@ -194,7 +194,7 @@ fn strip_if_html(output: String) -> String {
 }
 
 /// OpenAI-style function names must match `^[a-zA-Z0-9_-]{1,64}$`.
-fn function_name(server: &str, tool: &str) -> String {
+pub fn function_name(server: &str, tool: &str) -> String {
     format!("{server}__{tool}")
         .chars()
         .map(|c| {

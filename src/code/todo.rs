@@ -52,6 +52,23 @@ pub fn from_steps(steps: &[String]) -> Vec<Todo> {
         .collect()
 }
 
+/// The list with the item named `item` (case and outer spaces ignored) set to `status`; an
+/// item set in progress takes over from the one that was. None when no item has that name.
+pub fn mark(todos: &[Todo], item: &str, status: Status) -> Option<Vec<Todo>> {
+    let wanted = item.trim().to_lowercase();
+    let index = todos
+        .iter()
+        .position(|t| t.content.trim().to_lowercase() == wanted)?;
+    let mut todos = todos.to_vec();
+    if status == Status::InProgress {
+        for todo in todos.iter_mut().filter(|t| t.status == Status::InProgress) {
+            todo.status = Status::Pending;
+        }
+    }
+    todos[index].status = status;
+    Some(todos)
+}
+
 /// The list of a `todo_write` call; blank items are dropped.
 pub fn parse(arguments: &Value) -> Result<Vec<Todo>> {
     let Some(items) = arguments["todos"].as_array() else {
@@ -142,6 +159,38 @@ pub fn spec() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn list(items: &[(&str, Status)]) -> Vec<Todo> {
+        items
+            .iter()
+            .map(|(content, status)| Todo {
+                content: content.to_string(),
+                status: *status,
+            })
+            .collect()
+    }
+
+    /// A finished sub-agent left its item pending until the model wrote the list again.
+    #[test]
+    fn a_sub_agent_moves_its_item_by_itself() {
+        let todos = list(&[
+            ("Read the code", Status::InProgress),
+            ("Add tests", Status::Pending),
+        ]);
+        let started = mark(&todos, " add TESTS ", Status::InProgress).unwrap();
+        assert_eq!(started[1].status, Status::InProgress);
+        assert_eq!(
+            started[0].status,
+            Status::Pending,
+            "only one item is in progress"
+        );
+        let done = mark(&started, "Add tests", Status::Completed).unwrap();
+        assert_eq!(done[1].status, Status::Completed);
+        assert!(
+            mark(&todos, "Deploy", Status::Completed).is_none(),
+            "no such item"
+        );
+    }
 
     #[test]
     fn a_list_is_parsed_without_blank_items() {

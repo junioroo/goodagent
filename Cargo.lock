@@ -1727,7 +1727,9 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "toml",
  "winresource",
+ "yaml-rust",
 ]
 
 [[package]]

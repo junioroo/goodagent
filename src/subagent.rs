@@ -41,6 +41,21 @@ pub trait Worker {
     fn replied(&mut self, text: &str);
 }
 
+/// The `task` tool with a `todo` field, for code mode, where tasks can tick off the todo list.
+pub fn spec_with_todo() -> Value {
+    let mut spec = spec();
+    spec["function"]["parameters"]["properties"]["todo"] = json!({
+        "type": "string",
+        "description": "Optional: the exact text of the todo item this task does. It shows in progress while the sub-agent works and completed when it finishes, so don't mark it yourself."
+    });
+    spec
+}
+
+/// False when the sub-agent stopped before finishing (turn limit or stop).
+pub fn finished(report: &str) -> bool {
+    !report.starts_with(STOPPED)
+}
+
 pub fn spec() -> Value {
     json!({
         "type": "function",
@@ -211,6 +226,16 @@ mod tests {
         let report = run(&mut fake, "system", "find it", &[]).unwrap();
         assert!(report.starts_with(STOPPED));
         assert!(report.ends_with("looking"));
+    }
+
+    #[test]
+    fn code_mode_tasks_can_name_their_todo_and_stopped_ones_dont_finish_it() {
+        let properties = &spec_with_todo()["function"]["parameters"]["properties"];
+        assert!(properties["todo"].is_object());
+        assert!(properties["prompt"].is_object());
+        assert!(spec()["function"]["parameters"]["properties"]["todo"].is_null());
+        assert!(finished("Found it in a.rs"));
+        assert!(!finished(&format!("{STOPPED} Its last reply:\nlooking")));
     }
 
     #[test]

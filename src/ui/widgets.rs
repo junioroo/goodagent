@@ -1,10 +1,8 @@
 //! Shared controls of the app's look: sidebar rows, pills, switches and setting rows.
 
-use std::sync::OnceLock;
-
 use eframe::egui::{
     self, Align, Color32, Layout, Response, RichText, Rounding, Sense, Stroke, TextStyle,
-    TextWrapMode, TextureHandle, WidgetText,
+    TextWrapMode, WidgetText,
 };
 
 use super::icons::{self, Icon};
@@ -12,32 +10,6 @@ use crate::theme;
 
 const ROW_HEIGHT: f32 = 30.0;
 const PILL: Rounding = Rounding::same(999.0);
-
-/// The logo and the app name, at the top of the sidebar.
-pub fn brand(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        let size = egui::vec2(20.0, 20.0);
-        let logo = egui::load::SizedTexture::new(logo(ui.ctx()).id(), size);
-        ui.add(egui::Image::from_texture(logo));
-        ui.label(
-            RichText::new("GoodAgent")
-                .color(theme::text())
-                .strong()
-                .size(15.0),
-        );
-    });
-}
-
-fn logo(ctx: &egui::Context) -> &'static TextureHandle {
-    static LOGO: OnceLock<TextureHandle> = OnceLock::new();
-    LOGO.get_or_init(|| {
-        let png = include_bytes!(concat!(env!("OUT_DIR"), "/logo-256.png"));
-        let data = eframe::icon_data::from_png_bytes(png).expect("bundled logo is a valid PNG");
-        let size = [data.width as usize, data.height as usize];
-        let image = egui::ColorImage::from_rgba_unmultiplied(size, &data.rgba);
-        ctx.load_texture("logo", image, egui::TextureOptions::LINEAR)
-    })
-}
 
 /// A full-width sidebar row: an optional icon and a label cut to fit; filled while selected
 /// or hovered.

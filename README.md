@@ -64,14 +64,22 @@ A small standalone desktop agent written in Rust (egui).
   working in the background, with a yellow dot by the name while one is busy. The open tabs,
   their names and the tab shown are saved in settings; code mode's single folder from before
   becomes the first project tab.
-- **Layout**: the left sidebar has the app name, `New chat` (`New run` in agent mode; off while
+- **Layout**: the left sidebar has `New chat` (`New run` in agent mode; off while
   a run works), then Chat, Agent and Code, then the mode's own lists (plan, project, recents),
   and History, Memory and Settings at the bottom. The top bar holds the project tabs (the shown
   one underlined), the model, the context meter and the right sidebar toggle. Colours are warm
   neutrals with one orange accent, in dark and light.
-- **Settings**: a page of its own with `Back to app`, a search box and the sections (Model,
-  Appearance, Agent, Context, MCP servers) on the left. Typing in the search box lists every
-  setting whose name or hint has all the words, under its section's name.
+- **Settings**: a page of its own with `Back to app`, a search box and the sections (Providers,
+  Appearance, Agent, Tools, Context, Speech, MCP servers) on the left. Typing in the search box
+  lists every setting whose name or hint has all the words, under its section's name.
+- **Tools** (Settings › Tools): a grid with a row per tool and a checkbox for each mode that has
+  it (Chat, Code, Agent), grouped as General, Web, Files & commands, Planning and one group per
+  MCP server. Every MCP tool is its own row; the tab reads them from the enabled servers when it
+  first opens (`Reload` reads them again). Everything starts on, and tools added later start on
+  too. Core tools (`read_file`, `write_file`, `edit_file`, `propose_plan`) can be turned off but
+  then show a warning; turning off `propose_plan` in Code also turns off plan before changes. A
+  turned-off tool isn't sent to the model, sub-agents included. Open chats switch on their next
+  message; `Save` keeps the choice.
 - **Input box**: the message on top; under it the `thinking`, `approvals` (agent and code) and
   `autocompact` pills, pause and stop while something runs, and the round send button.
 - **Thinking**: the `thinking` pill under the input box sets auto / off / low / medium / high for
@@ -306,7 +314,10 @@ A small standalone desktop agent written in Rust (egui).
   also shows the approved plan.
 - **Todo list** (code mode): the model keeps a task list with `todo_write` for work of 3 or more
   steps; an approved plan starts it with its steps. It shows above the input box while items are
-  open (pending, in progress, done), is sent with every request and is saved with the chat.
+  open (pending, in progress, done), is sent with every request and is saved with the chat. A
+  `task` call can name the item it does (`todo`): the item shows in progress while the sub-agent
+  works and completed the moment it finishes (it stays in progress if the sub-agent stopped
+  early), without waiting for the model to write the list again.
   - **Risk**: every `run_command` carries a risk (none / low / medium / high). The model sets it
     and the app raises it from the command's words (e.g. `rm`, `del`, `git push`, `..` paths are
     high; installs, commits, `>` redirects are medium); a missing risk counts as medium.
@@ -335,8 +346,18 @@ A small standalone desktop agent written in Rust (egui).
   move to the new provider with their next message. A settings file from before keeps its one
   provider.
 - **Settings**: providers, number of plan
-  options, max tool turns per step, autocompact and context size, SearXNG URL, system prompt, and stdio MCP servers (command, args, env,
-  enable/test).
+  options, max tool turns per step, autocompact and context size, SearXNG URL, system prompt, and
+  MCP servers (enable/test each one).
+- **MCP servers**: a server is a local program over stdio (command, arguments, environment) or a
+  remote server over Streamable HTTP or the older HTTP + SSE transport (URL and headers).
+  `${NAME}` and `${NAME:-default}` in a command, argument, value, URL or header are filled from
+  the environment when the server starts. `Import from other apps` finds the servers set up in
+  Claude Code (user, per-project and `.mcp.json`), Claude Desktop, Cursor, VS Code, Cline, Roo
+  Code, Windsurf, Gemini CLI, Oh My Pi, Pi, opencode, Zed, Kiro, Amazon Q, LM Studio, Codex
+  (TOML), Hermes and Continue (YAML), plus the project folders of your tabs. It lists them by app
+  with checkboxes (servers you already have are marked and can't be picked; secret values are
+  hidden), reads pasted JSON, YAML or TOML from any other app, and adds the picked ones; click
+  Save to keep them.
 
 Settings are saved to `%APPDATA%\goodagent\settings.json` (or the OS config dir). Each agent run
 is saved to `%APPDATA%\goodagent\runs\<unix-time>-<goal>.json` (goal, input, plan, step statuses,

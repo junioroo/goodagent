@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::code::Approvals;
 use crate::theme::{FontChoice, ThemeChoice};
 use crate::thinking::Thinking;
+use crate::tool_choice::ToolSettings;
 
 const DEFAULT_SYSTEM_PROMPT: &str = "You are a focused autonomous agent working with the user \
 toward their goals, using your own judgment along the way. You carry out a plan one step at a \
@@ -75,6 +76,8 @@ pub struct Settings {
     pub summary_tokens: usize,
     /// SearXNG address for the `web_search` tool; empty turns search off.
     pub searxng_url: String,
+    /// The tools each mode may use (Settings › Tools).
+    pub tools: ToolSettings,
     /// When a reply or step ends, check it finished the request and send it back if not.
     pub check_done: bool,
     /// Start every streamed reply with `prefill_text`.
@@ -110,6 +113,7 @@ impl Default for Settings {
             compact_every: 30_000,
             summary_tokens: 5_000,
             searxng_url: String::new(),
+            tools: ToolSettings::default(),
             check_done: true,
             prefill: false,
             prefill_text: crate::prefill::DEFAULT_TEXT.to_string(),
@@ -187,10 +191,28 @@ impl Default for ProviderSettings {
 #[serde(default)]
 pub struct McpServerConfig {
     pub name: String,
+    pub transport: McpTransport,
+    /// A local server's program, its arguments and environment.
     pub command: String,
     pub args: Vec<String>,
     pub env: Vec<EnvVar>,
+    /// A remote server's address and the headers sent with every request.
+    pub url: String,
+    pub headers: Vec<EnvVar>,
     pub enabled: bool,
+}
+
+/// How GoodAgent talks to an MCP server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    /// A local program over stdin/stdout.
+    #[default]
+    Stdio,
+    /// A remote server over Streamable HTTP.
+    Http,
+    /// A remote server over the older HTTP + server-sent events transport.
+    Sse,
 }
 
 /// A project tab: its folder and the name the user gave it (empty shows the folder name).

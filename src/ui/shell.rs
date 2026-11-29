@@ -44,7 +44,6 @@ impl App {
             .show_separator_line(false)
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
-                    widgets::brand(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if sidebar_toggle(ui, &mut self.settings.show_left_sidebar, true) {
                             self.save_settings();

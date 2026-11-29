@@ -255,6 +255,22 @@ impl Workspace {
     }
 
     /// Replaces the list; completing an item allows another nudge to the next one.
+    /// Sets one todo item's status and shows the list; false when no item has that name.
+    pub fn mark_todo(
+        &mut self,
+        item: &str,
+        status: todo::Status,
+        ask: impl FnMut(Request) -> Answer,
+    ) -> bool {
+        match todo::mark(&self.flags.todos(), item, status) {
+            Some(todos) => {
+                self.write_todos(todos, ask);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn write_todos(&mut self, todos: Vec<Todo>, mut ask: impl FnMut(Request) -> Answer) {
         if todo::completed(&todos) > todo::completed(&self.flags.todos()) {
             self.nudged = false;
@@ -309,6 +325,25 @@ fn auto_note(risk: Option<Risk>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list changes and is shown the moment a task starts or finishes.
+    #[test]
+    fn marking_a_todo_updates_the_list_and_shows_it() {
+        let mut ws = workspace(false);
+        ws.flags
+            .set_todos(todo::from_steps(&["Add tests".to_string()]));
+        let mut shown = Vec::new();
+        let ask = |request: Request| {
+            if let Request::Todos(todos) = request {
+                shown.push(todos[0].status);
+            }
+            Answer::Approve
+        };
+        assert!(ws.mark_todo("add tests", todo::Status::Completed, ask));
+        assert_eq!(shown, [todo::Status::Completed]);
+        assert_eq!(ws.flags.todos()[0].status, todo::Status::Completed);
+        assert!(!ws.mark_todo("missing", todo::Status::Completed, |_| Answer::Approve));
+    }
 
     fn workspace(plan_first: bool) -> Workspace {
         with_flags(plan_first, false)

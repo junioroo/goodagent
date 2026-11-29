@@ -10,7 +10,7 @@ use eframe::egui;
 use serde_json::Value;
 
 use crate::autocompact::{self, Gauge};
-use crate::code::{self, Answer, Approvals, CodeFlags, FileChange, Request, Risk, Workspace};
+use crate::code::{self, todo, Answer, Approvals, CodeFlags, FileChange, Request, Risk, Workspace};
 use crate::compact;
 use crate::config::Settings;
 use crate::done_check;
@@ -25,6 +25,7 @@ use crate::prompts;
 use crate::recovery::{self, Recovery};
 use crate::review;
 use crate::subagent::{self, Worker};
+use crate::tool_choice::ToolMode;
 use crate::tools::{self, Toolbox};
 use crate::unfinished;
 use crate::usage::{CheckKind, Meter, Usage};
@@ -836,7 +837,18 @@ impl Chat {
             self.specs.extend(code::specs());
         }
         self.specs.extend(history::specs());
-        self.specs.push(subagent::spec());
+        self.specs.push(match self.workspace {
+            Some(_) => subagent::spec_with_todo(),
+            None => subagent::spec(),
+        });
+        let mode = match self.workspace {
+            Some(_) => ToolMode::Code,
+            None => ToolMode::Chat,
+        };
+        self.specs = self
+            .settings
+            .tools
+            .apply(mode, std::mem::take(&mut self.specs));
         self.meter.set_tools(self.specs.len());
         if !self.specs.is_empty() {
             out.emit(ChatEvent::Info(format!(
@@ -879,7 +891,32 @@ impl Chat {
             .map(|m| m.content.clone())
             .unwrap_or_default();
         let specs = subagent::tools_for(&self.specs);
-        subagent::run(self, &system, &prompt, &specs)
+        let item = arguments["todo"].as_str().unwrap_or("").trim().to_string();
+        if item.is_empty() {
+            return subagent::run(self, &system, &prompt, &specs);
+        }
+        let found = self.mark_todo(&item, todo::Status::InProgress);
+        let report = subagent::run(self, &system, &prompt, &specs)?;
+        let done = found && subagent::finished(&report);
+        if done {
+            self.mark_todo(&item, todo::Status::Completed);
+        }
+        Ok(format!("{report}\n\n{}", todo_note(&item, found, done)))
+    }
+
+    /// Sets a todo item's status right away, so the list follows the sub-agents.
+    fn mark_todo(&mut self, item: &str, status: todo::Status) -> bool {
+        let Self {
+            workspace,
+            out,
+            approvals,
+            cancel,
+            ..
+        } = self;
+        let ask = |request| wait_answer(out, approvals, cancel, request);
+        workspace
+            .as_mut()
+            .is_some_and(|w| w.mark_todo(item, status, ask))
     }
 
     fn run_tool(&mut self, name: &str, arguments: &str) -> Result<String> {
@@ -937,6 +974,19 @@ impl Worker for Chat {
 }
 
 /// A message the app sent to keep the model working, not one the user wrote.
+/// What the model is told about the todo item a task was tied to.
+fn todo_note(item: &str, found: bool, done: bool) -> String {
+    match (found, done) {
+        (false, _) => format!(
+            "[No todo item is named \"{item}\"; the list wasn't changed. Use the item's exact text.]"
+        ),
+        (true, true) => format!("[Todo \"{item}\" was marked completed.]"),
+        (true, false) => format!(
+            "[Todo \"{item}\" stays in progress: the sub-agent stopped before finishing.]"
+        ),
+    }
+}
+
 fn is_app_nudge(text: &str) -> bool {
     text == unfinished::NUDGE || done_check::is_nudge(text) || code::plan::is_continue_note(text)
 }
@@ -986,6 +1036,13 @@ fn notify(out: &Emitter, event: ChatEvent) -> Answer {
 mod tests {
     use super::*;
     use crate::llm::FunctionCall;
+
+    #[test]
+    fn the_model_hears_what_happened_to_the_tasks_todo() {
+        assert!(todo_note("Add tests", true, true).contains("marked completed"));
+        assert!(todo_note("Add tests", true, false).contains("stays in progress"));
+        assert!(todo_note("Nope", false, false).contains("exact text"));
+    }
 
     fn calling(ids: &[&str]) -> Message {
         let mut message = Message::assistant("");

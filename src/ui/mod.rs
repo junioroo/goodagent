@@ -32,6 +32,7 @@ mod latex;
 mod learnings_view;
 mod markdown;
 mod math;
+mod mcp_import_view;
 mod memory_page;
 mod message_queue;
 mod plan_panel;
@@ -51,6 +52,7 @@ mod step_chat;
 mod sticky;
 mod tab_bar;
 mod todo_list;
+mod tools_tab;
 mod transcript;
 mod widgets;
 

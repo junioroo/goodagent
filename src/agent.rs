@@ -28,6 +28,7 @@ use crate::questions::{self, ASK_USER};
 use crate::recovery::{self, Decision, Recovery};
 use crate::review;
 use crate::subagent;
+use crate::tool_choice::ToolMode;
 use crate::tools::Toolbox;
 use crate::unfinished;
 use crate::usage::{CheckKind, Meter, Usage};
@@ -690,6 +691,7 @@ impl Agent {
         specs.extend(code::tool_specs());
         specs.extend(history::specs());
         specs.push(subagent::spec());
+        let specs = self.settings.tools.apply(ToolMode::Agent, specs);
         self.meter.set_tools(specs.len());
         let mut turns = 0;
         let mut nudges = 0;
@@ -959,6 +961,7 @@ impl Agent {
         let mut specs = self.toolbox.specs.clone();
         specs.extend(code::tool_specs());
         specs.extend(history::specs());
+        let specs = self.settings.tools.apply(ToolMode::Agent, specs);
         subagent::run(self, &system, &prompt, &subagent::tools_for(&specs))
             .unwrap_or_else(|err| format!("Error: {err:#}"))
     }

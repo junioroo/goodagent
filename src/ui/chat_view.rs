@@ -24,6 +24,7 @@ use crate::config::Settings;
 use crate::diff::Hunk;
 use crate::goal::Goal;
 use crate::llm::Message;
+use crate::tool_choice::ToolMode;
 use crate::usage::Usage;
 
 /// A streaming conversation where every message can be edited or retried as a new branch.
@@ -558,7 +559,7 @@ impl ChatView {
             session.set_todos(todos);
             session
         });
-        session.set_plan_first(self.plan_first);
+        session.set_plan_first(plan_first(self.plan_first, settings));
         session.set_approvals(self.approvals);
         session.set_paused(self.paused);
         session
@@ -804,7 +805,14 @@ impl ChatView {
     }
 }
 
-/// Draws the input box and returns whether the send button was clicked.
+/// Plan before changes only holds while code mode may use `propose_plan`.
+fn plan_first(wanted: bool, settings: &Settings) -> bool {
+    wanted
+        && settings
+            .tools
+            .is_on(ToolMode::Code, crate::code::plan::PROPOSE_PLAN)
+}
+
 /// Starts the worker; `place` is the code-mode folder and the memory project.
 fn start(
     settings: &Settings,
@@ -863,6 +871,16 @@ fn input_box(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_off_propose_plan_skips_plan_first() {
+        let mut settings = Settings::default();
+        assert!(plan_first(true, &settings));
+        assert!(!plan_first(false, &settings));
+        let plan_tool = crate::code::plan::PROPOSE_PLAN;
+        settings.tools.set(ToolMode::Code, plan_tool, false);
+        assert!(!plan_first(true, &settings));
+    }
 
     fn answered(tree: &mut ChatTree, parent: usize, text: &str, reply: Entry) -> usize {
         let id = tree.add(parent, text);
